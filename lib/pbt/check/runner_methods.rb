@@ -209,7 +209,7 @@ module Pbt
 
       def build_case(value, index)
         if value.is_a?(Arbitrary::Sample)
-          Case.new(val: value.value, sample: value, index: index)
+          Case.new(val: Arbitrary::RngArbitrary.rewind(value.value), sample: value, index: index)
         else
           Case.new(val: value, index: index)
         end

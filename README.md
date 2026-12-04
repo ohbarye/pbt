@@ -136,6 +136,8 @@ Pbt.integer.generate                  # => 42
 Pbt.integer(min: -1, max: 8).generate # => Integer between -1 and 8
 Pbt.float(min: 0.0, max: 1.0).generate # => Float between 0.0 and 1.0
 Pbt.float(allow_nan: true, allow_infinity: true).generate # => Float (including NaN / ±Infinity)
+Pbt.big_decimal(min: "0.00", max: "100.00", scale: 2).generate # => BigDecimal (requires `bigdecimal` lazily; add `gem "bigdecimal"` on Ruby 3.4+)
+Pbt.rational(min: -10, max: 10, max_denominator: 100).generate # => Rational
 
 Pbt.symbol.generate                   # => :atq
 
@@ -143,9 +145,14 @@ Pbt.string.generate                   # => "aagjZfao" (printable ASCII)
 Pbt.printable_string.generate         # => "a中😀" (printable Unicode)
 Pbt.ascii_char.generate               # => "a"
 Pbt.ascii_string.generate             # => "aagjZfao"
+Pbt.utf8_string.generate              # => valid UTF-8 Unicode scalar string
+Pbt.binary_string.generate            # => raw ASCII-8BIT byte string
+Pbt.encoded_string(Encoding::Shift_JIS).generate # => valid string in the requested encoding
+Pbt.invalid_utf8_string.generate      # => UTF-8-tagged string with invalid byte sequence
 
 Pbt.boolean.generate                  # => true or false
 Pbt.constant(42).generate             # => 42 always
+Pbt.rng.generate                      # => deterministic per-case Random (rewound on shrink/replay; use `Random.new(r.seed)` to replay)
 ```
 
 You can also pass a custom random number generator if needed:
@@ -160,6 +167,8 @@ Pbt.integer.generate(rng)
 ```ruby
 Pbt.array(Pbt.integer).generate                        # => [121, -13141, 9825]
 Pbt.array(Pbt.integer, max: 1, empty: true).generate   # => [] or [42] etc.
+Pbt.unique_array(Pbt.integer, min: 0, max: 5).generate # => unique elements (also accepts `by:` or a key block)
+Pbt.subarray([:a, :b, :c], min: 1, max: 2).generate    # => order-preserving subsequence (pass `ordered: false` for permutations)
 
 Pbt.tuple(Pbt.symbol, Pbt.integer).generate            # => [:atq, 42]
 
@@ -167,15 +176,22 @@ Pbt.fixed_hash(x: Pbt.symbol, y: Pbt.integer).generate # => {x: :atq, y: 42}
 Pbt.hash(Pbt.symbol, Pbt.integer).generate             # => {atq: 121, ygab: -1142}
 Pbt.set(Pbt.integer).generate                          # => #<Set: {1, 42}>
 
+Point = Data.define(:x, :y)
+Pbt.data(Point, x: Pbt.integer, y: Pbt.integer).generate # => #<data Point x=1, y=-2> (supports Data.define and Struct)
+
 Pbt.constant_from(:a, 1, 0.1).generate                 # => :a or 1 or 0.1
 Pbt.one_of(Pbt.integer, Pbt.constant(nil)).generate    # => 42 or nil
+Pbt.nilable(Pbt.integer).generate                      # => nil or Integer (shrinks toward nil first)
+
+Pbt.recursive(Pbt.integer, max_depth: 3) { |child| Pbt.array(child, max: 3) }.generate # => bounded nested structure
+Pbt.lazy { Pbt.integer }.generate                      # => deferred arbitrary for mutually recursive grammars
 
 Pbt.integer(min: 0, max: 10).map { |n| n * 2 }.generate # => 8
 Pbt.integer(min: 0, max: 10).flat_map { |lo| Pbt.integer(min: lo, max: 10).map { |hi| [lo, hi] } }.generate # => [3, 7]
 Pbt.integer(min: 0, max: 10).filter(&:even?).generate   # => 4
 ```
 
-Note: for `Pbt.set` and `Pbt.hash`, `min:` and `max:` bound the number of element/pair draws *before* deduplication (so duplicate elements/keys can result in fewer entries than `min:`).
+Note: for `Pbt.set` and `Pbt.hash`, `min:` and `max:` bound the number of element/pair draws *before* deduplication (so duplicate elements/keys can result in fewer entries than `min:`). Use `Pbt.unique_array` when you need uniqueness with guaranteed minimum size. When writing mutually recursive grammars with `Pbt.lazy`, weight the base case higher than the recursive branch (or prefer `Pbt.recursive`) to prevent unbounded recursion depth.
 
 See [ArbitraryMethods](https://github.com/ohbarye/pbt/blob/main/lib/pbt/arbitrary/arbitrary_methods.rb) module for more details.
 
@@ -453,7 +469,7 @@ end
 
 `pbt` ships complete [RBS](https://github.com/ruby/rbs) type signatures under `sig/` (`sig/pbt.rbs`, `sig/pbt/*.rbs`, and `sig/manifest.yaml`), verified in CI with both `rbs validate` and `steep check`.
 
-Steep and RBS-aware editors pick up the bundled signatures automatically. Note that on Ruby 3.3 with RBS 3.x (where `Set` is still a stdlib library rather than core), include `library "set"` in your `Steepfile` if you reference `Pbt.set` or `Pbt::Stateful`.
+Steep and RBS-aware editors pick up the bundled signatures automatically. If your `Steepfile` declares stdlib libraries manually without `rbs collection`, include `library "bigdecimal"` (and `library "set"` on Ruby 3.3 with RBS 3.x).
 
 ## Versioning and Stability
 

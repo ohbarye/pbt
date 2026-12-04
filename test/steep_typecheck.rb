@@ -89,6 +89,47 @@ date_val = Pbt.date.generate
 # @type var time_val: Time
 time_val = Pbt.time.generate
 
+# @type var lazy_val: Integer
+lazy_val = Pbt.lazy { Pbt.integer(min: 0, max: 5) }.generate
+
+# @type var rec_val: Integer | Array[untyped]
+rec_val = Pbt.recursive(Pbt.integer(min: 0, max: 5), max_depth: 2) { |c| c.map { |v| [v, 0] } }.generate
+
+# @type var nilable_val: Integer?
+nilable_val = Pbt.nilable(Pbt.integer).generate
+
+# @type var data_val: untyped
+data_val = Pbt.data(Data.define(:x, :y), x: Pbt.integer, y: Pbt.string).generate
+
+# @type var bd_val: BigDecimal
+bd_val = Pbt.big_decimal(min: "0.00", max: "10.00", scale: 2).generate
+
+# @type var rat_val: Rational
+rat_val = Pbt.rational(min: -5, max: 5, max_denominator: 10).generate
+
+# @type var uniq_val: Array[Integer]
+uniq_val = Pbt.unique_array(Pbt.integer(min: 0, max: 20), min: 0, max: 3, by: ->(n) { n.abs }).generate
+# @type var uniq_blk_val: Array[Integer]
+uniq_blk_val = Pbt.unique_array(Pbt.integer(min: 0, max: 20), min: 0, max: 3) { |n| n.abs }.generate
+
+# @type var sub_val: Array[Symbol]
+sub_val = Pbt.subarray([:a, :b, :c], min: 0, max: 2, ordered: true).generate
+
+# @type var rng_val: Random
+rng_val = Pbt.rng.generate
+
+# @type var bin_str: String
+bin_str = Pbt.binary_string(min: 0, max: 4).generate
+
+# @type var utf8_str: String
+utf8_str = Pbt.utf8_string(min: 0, max: 4).generate
+
+# @type var enc_str: String
+enc_str = Pbt.encoded_string(Encoding::Shift_JIS, min: 0, max: 4).generate
+
+# @type var inv_str: String
+inv_str = Pbt.invalid_utf8_string(min: 1, max: 4).generate
+
 # @type var sample: Pbt::Arbitrary::Sample[Integer]
 sample = Pbt.integer.sample(Random.new(1))
 # @type var sv: Integer
@@ -103,7 +144,8 @@ _ = [
   int_val, nat_val, arr_val, tuple_val, fixed_hash_val, choose_val, choose_float_val,
   mapped_val, mapped_proc_val, bound_val, bound_proc_val, filtered_val, freq_val, one_of_val,
   const_from_val, hash_val, pbt_obj_hash, set_val, float_val, float_int_bounds_val, str_val, printable_val, nil_val,
-  date_val, time_val, sv, ss, cov
+  date_val, time_val, lazy_val, rec_val, nilable_val, data_val, bd_val, rat_val, uniq_val, uniq_blk_val, sub_val, rng_val,
+  bin_str, utf8_str, enc_str, inv_str, sv, ss, cov
 ]
 
 # 3. Stateless properties, Pbt.assume, Pbt.assert, Pbt.check
