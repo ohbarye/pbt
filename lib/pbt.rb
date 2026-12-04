@@ -15,6 +15,9 @@ module Pbt
   # Represents a property-based test failure caused by exceeding the skip budget via `Pbt.assume`.
   class TooManySkipsError < PropertyFailure; end
 
+  # Represents a property-based test failure caused by exceeding the configured `timeout` before completing runs.
+  class TimeoutError < PropertyFailure; end
+
   # Internal control-flow exception raised by `Pbt.assume` when a precondition is not met.
   class PreconditionNotMet < StandardError; end
 

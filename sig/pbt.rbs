@@ -7,6 +7,9 @@ module Pbt
   class TooManySkipsError < PropertyFailure
   end
 
+  class TimeoutError < PropertyFailure
+  end
+
   class PreconditionNotMet < StandardError
   end
 
