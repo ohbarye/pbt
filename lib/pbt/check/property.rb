@@ -208,8 +208,8 @@ module Pbt
 
       private
 
-      def derive_with_hooks(new_hooks, _location)
-        self.class.new(
+      def derive_with_hooks(new_hooks, location)
+        derived = self.class.new(
           @arb,
           keyword_args: @keyword_args,
           splat_args: @splat_args,
@@ -219,6 +219,8 @@ module Pbt
           source_property: self,
           &@predicate
         )
+        Check.replace_constructed_property(self, derived, location)
+        derived
       end
 
       def invoke_predicate(val)
