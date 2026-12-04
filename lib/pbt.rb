@@ -92,7 +92,7 @@ module Pbt
     raise ArgumentError, "Pbt.property requires a predicate block" unless predicate
 
     arb = to_arbitrary(args, kwargs)
-    Check::Property.new(
+    prop = Check::Property.new(
       arb,
       keyword_args: args.empty? && !kwargs.empty?,
       splat_args: args.size > 1,
@@ -100,6 +100,8 @@ module Pbt
       keyword_keys: (args.empty? && !kwargs.empty?) ? kwargs.keys : nil,
       &predicate
     )
+    Check.record_constructed_property(prop, :property, caller_locations(1, 1)&.first)
+    prop
   end
 
   # Create a stateful property-based test using a yield-based model builder DSL.
@@ -118,12 +120,14 @@ module Pbt
     builder = Stateful::SpecBuilder.new
     yield(builder)
     spec = builder.build
-    Stateful::Property.new(
+    prop = Stateful::Property.new(
       spec: spec,
       max_steps: max_steps,
       min_steps: min_steps,
       max_shrink_attempts: max_shrink_attempts
     )
+    Check.record_constructed_property(prop, :stateful, caller_locations(1, 1)&.first)
+    prop
   end
 
   # Inspect an independent sample of generated values, optionally grouped by a classifier.

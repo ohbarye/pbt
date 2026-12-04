@@ -10,6 +10,48 @@ module Pbt
     # Exceptions that must never be treated as property failures or swallowed during shrinking.
     FATAL_EXCEPTIONS = [SystemExit, SignalException, NoMemoryError].freeze
 
+    PropertyEntry = Struct.new(:property, :kind, :location)
+    private_constant :PropertyEntry
+
+    # @private Record a property constructed during an active `Pbt.assert` / `Pbt.check` block.
+    def self.record_constructed_property(property, kind, location = nil)
+      stack = Thread.current[:__pbt_property_scopes]
+      return unless stack && !stack.empty?
+
+      stack.last << PropertyEntry.new(property, kind, location)
+    end
+
+    # @private Replace a tracked property when an immutable builder (e.g. `.before`/`.after`/`.around`) derives a copy.
+    def self.replace_constructed_property(old_property, new_property, location = nil)
+      stack = Thread.current[:__pbt_property_scopes]
+      return unless stack && !stack.empty?
+
+      frame = stack.last
+      idx = frame.rindex { |entry| entry.property.equal?(old_property) }
+      if idx
+        frame[idx] = PropertyEntry.new(new_property, frame[idx].kind, location || frame[idx].location)
+      else
+        frame << PropertyEntry.new(new_property, :property, location)
+      end
+    end
+
+    # @private Mark a property (and any ancestor properties derived via hooks) as consumed by an inner `Pbt.check` / `Pbt.assert`.
+    def self.mark_property_consumed_in_outer_scopes(property)
+      stack = Thread.current[:__pbt_property_scopes]
+      return unless stack && !stack.empty?
+
+      lineage = []
+      cursor = property
+      while cursor
+        lineage << cursor
+        cursor = cursor.respond_to?(:source_property) ? cursor.source_property : nil
+      end
+
+      stack.each do |frame|
+        frame.reject! { |entry| lineage.any? { |ancestor| entry.property.equal?(ancestor) } }
+      end
+    end
+
     # Module to be extended into Pbt
     module RunnerMethods
       include Check::Tosser
@@ -46,7 +88,7 @@ module Pbt
         raise ArgumentError, "Pbt.check requires a block returning a property" unless property
 
         validate_option_keys!(options)
-        property = property.call
+        property = evaluate_property_block(property)
 
         config = Pbt.configuration.to_h.merge(options.slice(*Configuration.members))
         Check.validate_config!(config)
@@ -56,6 +98,7 @@ module Pbt
         validate_examples_and_path!(property, examples: examples, path: path, options: options)
 
         resolve_worker_compatibility!(property, config, options)
+        Check.mark_property_consumed_in_outer_scopes(property)
 
         deadline = config[:timeout] ? (Process.clock_gettime(Process::CLOCK_MONOTONIC) + config[:timeout]) : nil
 
@@ -69,6 +112,44 @@ module Pbt
       end
 
       private
+
+      def evaluate_property_block(property_block)
+        stack = (Thread.current[:__pbt_property_scopes] ||= [])
+        constructed = []
+        stack.push(constructed)
+        returned = begin
+          property_block.call
+        ensure
+          stack.pop
+          Thread.current[:__pbt_property_scopes] = nil if stack.empty?
+        end
+
+        validate_returned_property!(returned, constructed)
+        returned
+      end
+
+      def validate_returned_property!(returned, constructed)
+        valid_property = returned.respond_to?(:generate) &&
+          returned.respond_to?(:shrink) &&
+          (returned.respond_to?(:run) || returned.respond_to?(:run_in_ractor))
+
+        unless valid_property
+          raise Pbt::InvalidConfiguration,
+            "Pbt.assert / Pbt.check block must return a property (from Pbt.property or Pbt.stateful), got #{returned.class}"
+        end
+
+        discarded = constructed.reject { |entry| entry.property.equal?(returned) }
+        return if discarded.empty?
+
+        locations = discarded.map do |entry|
+          label = (entry.kind == :stateful) ? "Pbt.stateful" : "Pbt.property"
+          entry.location ? "#{label} at #{entry.location.path}:#{entry.location.lineno}" : label
+        end
+        raise Pbt::InvalidConfiguration,
+          "Pbt.assert / Pbt.check block constructed #{discarded.size} discarded " \
+          "#{(discarded.size == 1) ? "property" : "properties"} (#{locations.join(", ")}). " \
+          "Only the returned property is executed; wrap each property in its own Pbt.assert / Pbt.check block."
+      end
 
       def validate_option_keys!(options)
         allowed = Configuration.members + RUNNER_ONLY_OPTIONS
