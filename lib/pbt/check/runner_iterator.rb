@@ -25,7 +25,6 @@ module Pbt
       # @param no_shrink [Boolean] Whether shrinking was disabled via `no_shrink: true`.
       # @param deadline [Float, nil] Monotonic clock deadline in seconds, or `nil`.
       # @param timeout [Numeric, nil] Configured timeout duration for error messages.
-      # @param max_batch_size [Integer, nil] Optional cap on initial batch size (used for Ractor timeout chunking).
       # @param run_execution [Reporter::RunExecution, nil] Optional existing execution state (e.g. after `examples:`).
       # @param seen_bare_failures [Hash, nil] Optional pre-populated seen bare failure map (e.g. from `path:` replay).
       def initialize(
@@ -126,7 +125,7 @@ module Pbt
 
       # Check deadline before running a case and record timeout state if expired.
       #
-      # @param allow_first_case [Boolean] Allow running at least one case when no runs have executed yet.
+      # @param allow_first_case [Boolean] Allow running at least one case when no runs/examples have executed yet.
       # @return [Boolean] true if execution should stop due to timeout
       def check_deadline!(allow_first_case: false)
         return false unless deadline_exceeded?
@@ -244,7 +243,20 @@ module Pbt
         @shrink_attempts += 1 if was_shrinking
 
         if c.exception
-          if was_shrinking && @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception)
+          is_cleanup_error = c.exception.is_a?(Pbt::CleanupError)
+          if was_shrinking && is_cleanup_error
+            if c.exception.primary_error.nil?
+              # Do not mask the real counterexample with a cleanup-only failure introduced on a smaller candidate.
+              @run_execution.record_stop_reason(:cleanup_error)
+              @next_values = [].each
+              return true
+            end
+            if @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception.primary_error)
+              @run_execution.record_stop_reason(:cleanup_error)
+              @next_values = [].each
+              return true
+            end
+          elsif was_shrinking && @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception)
             return stop_if_shrink_budget_exhausted?
           end
 
@@ -252,6 +264,12 @@ module Pbt
           @initial_failure ||= c.exception
           @run_execution.record_failure(c)
           @shrink_steps += 1 if was_shrinking
+
+          if is_cleanup_error
+            @run_execution.record_stop_reason(:no_shrink) if @no_shrink
+            @next_values = [].each
+            return true
+          end
 
           if !@max_shrink_attempts.nil? && @shrink_attempts >= @max_shrink_attempts
             if @no_shrink

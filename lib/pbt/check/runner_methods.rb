@@ -114,6 +114,13 @@ module Pbt
           end
 
           config[:worker] = :none unless options.key?(:worker)
+        elsif property.respond_to?(:hooks?) && property.hooks?
+          if options.key?(:worker) && config[:worker] == :ractor
+            raise Pbt::InvalidConfiguration,
+              "Lifecycle hooks (before/after/around) do not support worker: :ractor. Use worker: :none instead."
+          end
+
+          config[:worker] = :none unless options.key?(:worker)
         end
       end
 

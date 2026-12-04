@@ -98,11 +98,12 @@ module Pbt
       end
 
       def error_backtrace
+        err = @run_details.error_instance
         locations =
-          if @run_details.error_instance.is_a?(Pbt::Stateful::StepFailure)
-            @run_details.error_instance.backtrace || @run_details.error_instance.backtrace_locations
+          if err.is_a?(Pbt::Stateful::StepFailure) || err.is_a?(Pbt::CleanupError)
+            err.backtrace || err.backtrace_locations
           else
-            @run_details.error_instance.backtrace_locations
+            err.backtrace_locations || err.backtrace
           end
         return "" if locations.nil? # It can be nil.
 

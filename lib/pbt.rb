@@ -18,6 +18,27 @@ module Pbt
   # Represents a property-based test failure caused by exceeding the configured `timeout` before completing runs.
   class TimeoutError < PropertyFailure; end
 
+  # Represents an error raised during a stateless lifecycle cleanup hook (`after` or post-run `around`).
+  class CleanupError < StandardError
+    attr_reader :primary_error, :cleanup_error
+
+    def initialize(message = nil, primary_error: nil, cleanup_error: nil)
+      @primary_error = primary_error
+      @cleanup_error = cleanup_error
+      super(message || self.class.format_message(primary_error, cleanup_error))
+    end
+
+    def self.format_message(primary_error, cleanup_error)
+      if primary_error && cleanup_error
+        "#{primary_error.class}: #{primary_error.message}\n  (cleanup error: #{cleanup_error.class}: #{cleanup_error.message})"
+      elsif cleanup_error
+        "cleanup hook failed: #{cleanup_error.class}: #{cleanup_error.message}"
+      else
+        "cleanup hook failed"
+      end
+    end
+  end
+
   # Internal control-flow exception raised by `Pbt.assume` when a precondition is not met.
   class PreconditionNotMet < StandardError; end
 

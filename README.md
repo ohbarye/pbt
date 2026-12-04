@@ -110,6 +110,29 @@ Discarded cases do not count toward `num_runs` and are skipped during shrinking.
    - Keyword arbitraries: wrapped as a fixed hash and passed as keyword arguments under `worker: :none` (`Pbt.property(left: Pbt.integer, right: Pbt.integer) { |left:, right:| ... }`). Under `worker: :ractor`, accept a single hash parameter (`{ |h| ... }`).
    - Mixing positional and keyword arbitraries in one `Pbt.property` call raises `ArgumentError`.
 
+#### Per-Iteration Lifecycle Hooks (`before` / `after` / `around`)
+
+Attach per-case setup and cleanup hooks to a stateless `Pbt.property` using immutable chainable methods `.before`, `.after`, and `.around`. Hooks run around every pinned example, random trial, shrink candidate, and path replay (for example, wrapping each iteration in an ActiveRecord transaction rollback):
+
+```ruby
+Pbt.assert do
+  Pbt.property(Pbt.string(min: 1)) do |name|
+    user = User.create!(name: name)
+    raise "unexpected name" unless user.name == name
+  end.around do |run|
+    ActiveRecord::Base.transaction do
+      run.call
+      raise ActiveRecord::Rollback
+    end
+  end
+end
+```
+
+- Execution order: outer `.around` -> inner `.around` -> `.before` (declaration order) -> predicate -> `.after` (reverse declaration order, always executed even on failure, `Pbt.assume` skip, or non-local exit).
+- `around` hooks must call `run.call` synchronously once per iteration; omitting or repeating `run.call` raises `Pbt::InvalidConfiguration`.
+- If a cleanup hook raises, `Pbt::CleanupError` preserves both `primary_error` and `cleanup_error` and halts shrinking so corrupted state is not reused.
+- Properties with lifecycle hooks run sequentially under `worker: :none` (explicit `worker: :ractor` raises `Pbt::InvalidConfiguration`). For stateful properties, use `m.sut` / `m.teardown` or `m.around` inside `Pbt.stateful`.
+
 #### Arbitrary
 
 Arbitrary generates random values. It is also responsible for shrinking those values if asked to shrink a failed value as input.
