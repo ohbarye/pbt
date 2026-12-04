@@ -108,6 +108,81 @@ module Pbt
       def initialize: (_Arbitrary[T] arb, ?max_attempts: Integer) { (T) -> boolish } -> void
     end
 
+    class LazyArbitrary[out T = untyped] < Arbitrary[T]
+      def initialize: () { () -> _Arbitrary[T] } -> void
+    end
+
+    class RecursiveArbitrary[out T = untyped] < Arbitrary[T]
+      def initialize: (_Arbitrary[T] base, ?max_depth: Integer) { (Arbitrary[T]) -> _Arbitrary[T] } -> void
+    end
+
+    class NilableArbitrary[out T = untyped] < Arbitrary[T?]
+      def initialize: (_Arbitrary[T] arb, ?nil_weight: Integer, ?value_weight: Integer) -> void
+    end
+
+    interface _DataClass[out T]
+      def members: () -> Array[Symbol]
+      def new: (*untyped, **untyped) -> T
+    end
+
+    class DataArbitrary[out T = untyped] < Arbitrary[T]
+      def initialize: (_DataClass[T] | singleton(Data) | singleton(Struct) klass, **_Arbitrary[untyped] field_arbs) -> void
+    end
+
+    class BigDecimalArbitrary < Arbitrary[BigDecimal]
+      def initialize: (
+        ?min: (Integer | String | Rational | BigDecimal)?,
+        ?max: (Integer | String | Rational | BigDecimal)?,
+        ?scale: Integer,
+        ?allow_nan: bool,
+        ?allow_infinity: bool
+      ) -> void
+    end
+
+    class RationalArbitrary < Arbitrary[Rational]
+      def initialize: (?min: (Integer | Rational)?, ?max: (Integer | Rational)?, ?max_denominator: Integer) -> void
+    end
+
+    class UniqueArrayArbitrary[out T = untyped] < Arbitrary[Array[T]]
+      def initialize: (
+        _Arbitrary[T] value_arb,
+        ?min: Integer,
+        ?max: Integer,
+        ?empty: bool,
+        ?by: (Symbol | ^(untyped) -> untyped | _Callable)?,
+        ?max_attempts: Integer
+      ) ?{ (T) -> untyped } -> void
+    end
+
+    class SubarrayArbitrary[out T = untyped] < Arbitrary[Array[T]]
+      def initialize: (Array[T] elements, ?min: Integer, ?max: Integer?, ?empty: bool, ?ordered: bool) -> void
+    end
+
+    class SeededRandom < Random
+      def inspect: () -> String
+    end
+
+    class RngSample < Sample[Random]
+      def initialize: (Integer seed) -> void
+      def value: () -> SeededRandom
+    end
+
+    class RngArbitrary < Arbitrary[Random]
+    end
+
+    class BinaryStringArbitrary < Arbitrary[String]
+      def initialize: (?min: Integer, ?max: Integer, ?empty: bool) -> void
+    end
+
+    class EncodedStringArbitrary < Arbitrary[String]
+      def self.char_pool_for: (Encoding encoding) -> Array[String]
+      def initialize: (Encoding | String encoding, ?min: Integer, ?max: Integer, ?empty: bool) -> void
+    end
+
+    class InvalidUtf8StringArbitrary < Arbitrary[String]
+      def initialize: (?min: Integer, ?max: Integer) -> void
+    end
+
     module ArbitraryMethods
       def integer: (?min: Integer, ?max: Integer) -> IntegerArbitrary
       def nat: (?max: Integer) -> IntegerArbitrary
@@ -145,6 +220,33 @@ module Pbt
       def time: (?base_time: Time, ?past_offset_seconds: Integer, ?future_offset_seconds: Integer) -> MapArbitrary[Time]
       def past_time: (?base_time: Time, ?past_offset_seconds: Integer) -> MapArbitrary[Time]
       def future_time: (?base_time: Time, ?future_offset_seconds: Integer) -> MapArbitrary[Time]
+      def lazy: [T] () { () -> _Arbitrary[T] } -> LazyArbitrary[T]
+      def recursive: [B, R] (_Arbitrary[B] base, ?max_depth: Integer) { (Arbitrary[B | R]) -> _Arbitrary[R] } -> RecursiveArbitrary[B | R]
+      def nilable: [T] (_Arbitrary[T] arb, ?nil_weight: Integer, ?value_weight: Integer) -> NilableArbitrary[T]
+      def data: [T] (_DataClass[T] klass, **_Arbitrary[untyped] field_arbs) -> DataArbitrary[T]
+              | (singleton(Data) | singleton(Struct) klass, **_Arbitrary[untyped] field_arbs) -> DataArbitrary[untyped]
+      def big_decimal: (
+        ?min: (Integer | String | Rational | BigDecimal)?,
+        ?max: (Integer | String | Rational | BigDecimal)?,
+        ?scale: Integer,
+        ?allow_nan: bool,
+        ?allow_infinity: bool
+      ) -> BigDecimalArbitrary
+      def rational: (?min: (Integer | Rational)?, ?max: (Integer | Rational)?, ?max_denominator: Integer) -> RationalArbitrary
+      def unique_array: [T] (
+        _Arbitrary[T] arb,
+        ?min: Integer,
+        ?max: Integer,
+        ?empty: bool,
+        ?by: (Symbol | ^(untyped) -> untyped | _Callable)?,
+        ?max_attempts: Integer
+      ) ?{ (T) -> untyped } -> UniqueArrayArbitrary[T]
+      def subarray: [T] (Array[T] elements, ?min: Integer, ?max: Integer?, ?empty: bool, ?ordered: bool) -> SubarrayArbitrary[T]
+      def rng: () -> RngArbitrary
+      def binary_string: (?min: Integer, ?max: Integer, ?empty: bool) -> BinaryStringArbitrary
+      def utf8_string: (?min: Integer, ?max: Integer, ?empty: bool) -> EncodedStringArbitrary
+      def encoded_string: (Encoding | String encoding, ?min: Integer, ?max: Integer, ?empty: bool) -> EncodedStringArbitrary
+      def invalid_utf8_string: (?min: Integer, ?max: Integer) -> InvalidUtf8StringArbitrary
     end
   end
 end
