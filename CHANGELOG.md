@@ -3,6 +3,7 @@
 ### Features & Improvements
 - Add per-call `examples:` pinned regression cases (executed before random generation without disturbing the RNG stream or `counterexample_path`, failing fast with `counterexample_path: nil`) and `path:` direct replay (with `seed:`) to `Pbt.assert` / `Pbt.check`, and print `path:` in `Pbt.assert` failure output ([#94](https://github.com/ohbarye/pbt/issues/94)).
 - Add runner shrink/timeout controls (`max_shrinks:`, `timeout:` with `Pbt::TimeoutError`, `no_shrink:`, and `RunDetails#stop_reason`), named configuration profiles (`Pbt.register_profile`, `Pbt.load_profile` with built-in `:default`, `:ci`, `:quick`), and opt-in `Pbt.configure_from_env` (`PBT_*` environment variables) ([#95](https://github.com/ohbarye/pbt/issues/95)).
+- Add immutable per-iteration lifecycle hooks (`#before`, `#after`, `#around`, and `Pbt::CleanupError`) to `Pbt::Check::Property` for stateless properties, supporting ActiveRecord transaction rollbacks and guaranteed cleanup ([#96](https://github.com/ohbarye/pbt/issues/96)).
 
 ### Compatibility Notes
 - `Pbt::Check::Configuration` adds trailing Struct members `:max_shrinks`, `:timeout`, and `:no_shrink`, and `Pbt::Reporter::RunDetails` adds trailing Struct member `:stop_reason`.

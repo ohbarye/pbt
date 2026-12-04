@@ -132,7 +132,7 @@ end
 details = Pbt.check(num_runs: 5, seed: 42, examples: [{x: 0, y: 1}], max_shrinks: 10, timeout: 5.0, no_shrink: false) do
   Pbt.property(x: Pbt.integer, y: Pbt.integer) do |x:, y:|
     _ = [x, y]
-  end
+  end.before { nil }.after { nil }.around { |run| run.call }
 end
 # @type var failed: bool
 failed = details.failed
