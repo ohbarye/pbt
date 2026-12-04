@@ -8,8 +8,17 @@ module Pbt
       # @param arb [Arbitrary]
       # @param keyword_args [Boolean] Whether generated Hash values should be splatted as keyword arguments.
       # @param splat_args [Boolean] Whether generated tuple values should be splatted as positional arguments.
+      # @param positional_arity [Integer, nil] Number of positional arbitraries when `splat_args` is true.
+      # @param keyword_keys [Array<Symbol>, nil] Expected keyword keys when `keyword_args` is true.
       # @param predicate [Proc] Predicate proc to test the generated values. Library users write this.
-      def initialize(arb, keyword_args: false, splat_args: false, &predicate)
+      def initialize(
+        arb,
+        keyword_args: false,
+        splat_args: false,
+        positional_arity: nil,
+        keyword_keys: nil,
+        &predicate
+      )
         unless arb.respond_to?(:generate) && arb.respond_to?(:shrink)
           raise ArgumentError, "Property arbitrary must respond to generate and shrink, got #{arb.class}"
         end
@@ -18,7 +27,43 @@ module Pbt
         @arb = arb
         @keyword_args = keyword_args
         @splat_args = splat_args
+        @positional_arity = positional_arity
+        @keyword_keys = keyword_keys&.freeze
         @predicate = predicate
+      end
+
+      # Validate the structural shape of a pinned `examples:` entry against this property.
+      #
+      # @private
+      def validate_example!(example, index:)
+        if @keyword_args
+          unless example.is_a?(Hash)
+            raise Pbt::InvalidConfiguration,
+              "example at index #{index} must be a Hash for keyword property, got #{example.class}"
+          end
+
+          if @keyword_keys
+            missing = @keyword_keys - example.keys
+            extra = example.keys - @keyword_keys
+            unless missing.empty? && extra.empty?
+              parts = []
+              parts << "missing keys: #{missing.inspect}" unless missing.empty?
+              parts << "unexpected keys: #{extra.inspect}" unless extra.empty?
+              raise Pbt::InvalidConfiguration,
+                "example at index #{index} has mismatched keyword keys (#{parts.join(", ")})"
+            end
+          end
+        elsif @splat_args
+          unless example.is_a?(Array)
+            raise Pbt::InvalidConfiguration,
+              "example at index #{index} must be an Array for multi-arbitrary property, got #{example.class}"
+          end
+
+          if @positional_arity && example.size != @positional_arity
+            raise Pbt::InvalidConfiguration,
+              "example at index #{index} must have #{@positional_arity} element(s), got #{example.size}"
+          end
+        end
       end
 
       # Generate a next value to test.

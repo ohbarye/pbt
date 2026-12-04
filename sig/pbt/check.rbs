@@ -64,7 +64,13 @@ module Pbt
     end
 
     class Property
-      def initialize: (Arbitrary::_Arbitrary[untyped] arb, ?keyword_args: bool, ?splat_args: bool) { (*untyped, **untyped) -> untyped } -> void
+      def initialize: (
+        Arbitrary::_Arbitrary[untyped] arb,
+        ?keyword_args: bool,
+        ?splat_args: bool,
+        ?positional_arity: Integer?,
+        ?keyword_keys: Array[Symbol]?
+      ) { (*untyped, **untyped) -> untyped } -> void
       def generate: (?Random rng) -> untyped
       def generate_for_check: (Random rng) -> untyped
       def shrink: (untyped val) -> Enumerator[untyped, untyped]
@@ -82,7 +88,9 @@ module Pbt
         ?max_skips: Integer?,
         ?max_shrinks: Integer?,
         ?timeout: timeout_value?,
-        ?no_shrink: bool
+        ?no_shrink: bool,
+        ?examples: Array[untyped]?,
+        ?path: String?
       ) { () -> _Property } -> void
 
       def check: (
@@ -94,7 +102,9 @@ module Pbt
         ?max_skips: Integer?,
         ?max_shrinks: Integer?,
         ?timeout: timeout_value?,
-        ?no_shrink: bool
+        ?no_shrink: bool,
+        ?examples: Array[untyped]?,
+        ?path: String?
       ) { () -> _Property } -> Reporter::RunDetails
     end
   end

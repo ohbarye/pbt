@@ -75,6 +75,8 @@ module Pbt
       arb,
       keyword_args: args.empty? && !kwargs.empty?,
       splat_args: args.size > 1,
+      positional_arity: (args.size > 1) ? args.size : nil,
+      keyword_keys: (args.empty? && !kwargs.empty?) ? kwargs.keys : nil,
       &predicate
     )
   end

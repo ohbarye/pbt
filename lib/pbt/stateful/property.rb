@@ -143,6 +143,18 @@ module Pbt
         self.run(run)
       end
 
+      # Validate a pinned `examples:` entry for stateful properties.
+      #
+      # @private
+      def validate_example!(example, index:)
+        unless example.is_a?(Run)
+          raise Pbt::InvalidConfiguration,
+            "example at index #{index} must be a Pbt::Stateful::Run for Pbt.stateful, got #{example.class}"
+        end
+
+        validate_replay_run!(example)
+      end
+
       # Determine whether a shrink candidate failure matches the original failure signature.
       # A shrink candidate that introduces a teardown error is always accepted so that `shrink_case`
       # immediately halts shrinking and surfaces the cleanup breakage instead of masking it.

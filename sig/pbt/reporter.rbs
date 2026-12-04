@@ -28,7 +28,9 @@ module Pbt
       attr_reader num_skips: Integer
 
       def initialize: (bool verbose) -> void
+      def seed_path_prefix: (Array[Integer] prefix) -> void
       def record_failure: (Check::Case c) -> void
+      def record_example_failure: (Check::Case c) -> void
       def record_success: (Check::Case c) -> void
       def record_skip: () -> void
       def record_too_many_skips: (TooManySkipsError error) -> void
