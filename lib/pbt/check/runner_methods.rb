@@ -16,8 +16,8 @@ module Pbt
 
       private :toss
 
-      SUPPORTED_WORKERS = [:none, :ractor].freeze
-      private_constant :SUPPORTED_WORKERS
+      RACTOR_TIMEOUT_CHUNK_SIZE = 8
+      private_constant :RACTOR_TIMEOUT_CHUNK_SIZE
 
       # Run a property based test and report its result.
       #
@@ -46,7 +46,7 @@ module Pbt
         validate_option_keys!(options)
         property = property.call
         config = Pbt.configuration.to_h.merge(options.to_h)
-        validate_config!(config)
+        Check.validate_config!(config)
 
         if property.respond_to?(:stateful?) && property.stateful?
           if options.key?(:worker) && config[:worker] == :ractor
@@ -56,10 +56,11 @@ module Pbt
           config[:worker] = :none unless options.key?(:worker)
         end
 
+        deadline = config[:timeout] ? (Process.clock_gettime(Process::CLOCK_MONOTONIC) + config[:timeout]) : nil
         initial_values = toss(property, config[:seed])
 
         setup_for_ractor(config, property) do
-          run_it(property, initial_values, config).to_run_details(config)
+          run_it(property, initial_values, config, deadline: deadline).to_run_details(config)
         end
       end
 
@@ -72,26 +73,8 @@ module Pbt
         raise Pbt::InvalidConfiguration, "unknown option(s): #{unknown.map(&:inspect).join(", ")}"
       end
 
-      def validate_config!(config)
-        num_runs = config[:num_runs]
-        unless num_runs.is_a?(Integer) && num_runs.positive?
-          raise Pbt::InvalidConfiguration, "num_runs must be a positive Integer, got #{num_runs.inspect}"
-        end
-
-        worker = config[:worker]
-        unless SUPPORTED_WORKERS.include?(worker)
-          raise Pbt::InvalidConfiguration, "worker must be one of #{SUPPORTED_WORKERS.inspect}, got #{worker.inspect}"
-        end
-
-        seed = config[:seed]
-        unless seed.is_a?(Integer)
-          raise Pbt::InvalidConfiguration, "seed must be an Integer, got #{seed.inspect}"
-        end
-
-        max_skips = config[:max_skips]
-        if !max_skips.nil? && !(max_skips.is_a?(Integer) && max_skips >= 0)
-          raise Pbt::InvalidConfiguration, "max_skips must be a non-negative Integer or nil"
-        end
+      def effective_max_shrink_attempts(config)
+        config[:no_shrink] ? 0 : config[:max_shrinks]
       end
 
       # If using Ractor, some extra configurations are available and they need to be set up.
@@ -121,15 +104,26 @@ module Pbt
       # @param source_values [Enumerator] Infinite enumerator of values to test.
       # @param config [Hash] Configuration parameters.
       # @return [RunExecution] Result of the test.
-      def run_it(property, source_values, config)
+      def run_it(property, source_values, config, deadline: nil)
         max_skips = config[:max_skips].nil? ? config[:num_runs] * 10 : config[:max_skips]
+        max_batch_size = (config[:worker] == :ractor && deadline) ? RACTOR_TIMEOUT_CHUNK_SIZE : nil
         runner = Check::RunnerIterator.new(
           source_values,
           property,
           config[:verbose],
           target_runs: config[:num_runs],
-          max_skips: max_skips
+          max_skips: max_skips,
+          max_shrink_attempts: effective_max_shrink_attempts(config),
+          no_shrink: config[:no_shrink],
+          deadline: deadline,
+          timeout: config[:timeout],
+          max_batch_size: max_batch_size
         )
+        run_iterator_loop(property, runner, config)
+        runner.run_execution
+      end
+
+      def run_iterator_loop(property, runner, config)
         while runner.has_next?
           case config[:worker]
           in :none
@@ -138,26 +132,42 @@ module Pbt
             run_it_in_ractors(property, runner)
           end
         end
-        runner.run_execution
       end
 
       # @param property [Property] Property to test.
       # @param runner [RunnerIterator]
       # @return [void]
       def run_it_in_sequential(property, runner)
-        runner.each_with_index do |val, index|
-          c = build_case(val, runner.case_index(index))
+        local_index = 0
+        loop do
+          break if runner.check_deadline!(allow_first_case: true)
+
+          val = begin
+            runner.next_value
+          rescue StopIteration
+            break
+          end
+
+          break if runner.check_deadline!(allow_first_case: true)
+
+          c = build_case(val, runner.case_index(local_index))
+          local_index += 1
+          skipped = false
           begin
             property.run(c.val)
-            runner.handle_result(c)
           rescue PreconditionNotMet
-            break if runner.handle_skip
+            skipped = true
           rescue *FATAL_EXCEPTIONS
             raise
           # Catch all other exceptions including RSpec's ExpectationNotMet (It inherits Exception).
           rescue Exception => e # standard:disable Lint/RescueException:
             c.exception = e
-            break if runner.handle_result(c) # Ignore the rest of the cases when failure is accepted.
+          end
+
+          if skipped
+            break if runner.handle_skip
+          elsif runner.handle_result(c)
+            break # Ignore the rest of the cases when failure is accepted or budget exhausted.
           end
         end
       end
@@ -168,10 +178,32 @@ module Pbt
       def run_it_in_ractors(property, runner)
         launched = []
         generation_error = nil
+        was_shrinking = runner.shrinking?
+        shrink_limit = runner.remaining_shrink_attempts
+        max_launch = shrink_limit
+        if was_shrinking && runner.deadline? && (max_launch.nil? || max_launch > RACTOR_TIMEOUT_CHUNK_SIZE)
+          max_launch = RACTOR_TIMEOUT_CHUNK_SIZE
+        end
 
         begin
-          runner.each_with_index do |val, index|
-            c = build_case(val, runner.case_index(index))
+          local_index = 0
+          loop do
+            break if max_launch && launched.size >= max_launch
+            break if !launched.empty? && runner.deadline_exceeded?
+
+            val = begin
+              runner.next_value
+            rescue StopIteration
+              break
+            end
+
+            if runner.deadline_exceeded? && (!launched.empty? || !runner.allow_first_initial_case?)
+              runner.check_deadline!(allow_first_case: true) if launched.empty?
+              break
+            end
+
+            c = build_case(val, runner.case_index(local_index))
+            local_index += 1
             c.ractor = property.run_in_ractor(c.val)
             launched << c
           end
@@ -182,28 +214,41 @@ module Pbt
         end
 
         stopped = false
+        evaluated_count = 0
         launched.each do |c|
-          wait_ractor_result(c.ractor)
-          runner.handle_result(c)
-        rescue => e
-          cause = unwrap_ractor_exception(e)
-          if cause.is_a?(PreconditionNotMet)
+          evaluated_count += 1
+          skipped = false
+          begin
+            wait_ractor_result(c.ractor)
+          rescue => e
+            cause = unwrap_ractor_exception(e)
+            if cause.is_a?(PreconditionNotMet)
+              skipped = true
+            else
+              raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
+              c.exception = cause
+            end
+          end
+
+          if skipped
             if runner.handle_skip
               stopped = true
               break
             end
-
-            next
-          end
-          raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
-
-          c.exception = cause
-          if runner.handle_result(c) # Ignore the rest of the cases when failure is accepted.
+          elsif runner.handle_result(c) # Ignore the rest of the cases when failure is accepted or budget exhausted.
             stopped = true
             break
           end
         end
 
+        if was_shrinking
+          if stopped
+            unaccounted = launched.size - evaluated_count
+            runner.account_ractor_overflow_attempts(unaccounted) if unaccounted.positive?
+          else
+            runner.advance_shrink_level_offset(evaluated_count)
+          end
+        end
         raise generation_error if generation_error && !stopped
       end
 

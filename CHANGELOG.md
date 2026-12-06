@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Features & Improvements
+- Add runner shrink/timeout controls (`max_shrinks:`, `timeout:` with `Pbt::TimeoutError`, `no_shrink:`, and `RunDetails#stop_reason`), named configuration profiles (`Pbt.register_profile`, `Pbt.load_profile` with built-in `:default`, `:ci`, `:quick`), and opt-in `Pbt.configure_from_env` (`PBT_*` environment variables) ([#95](https://github.com/ohbarye/pbt/issues/95)).
+
+### Compatibility Notes
+- `Pbt::Check::Configuration` adds trailing Struct members `:max_shrinks`, `:timeout`, and `:no_shrink`, and `Pbt::Reporter::RunDetails` adds trailing Struct member `:stop_reason`.
+
 ## [1.0.0] - 2026-11-27
 
 First stable `v1.0.0` release of `pbt` (zero runtime dependencies, Ruby 3.3+, bundled RBS signatures, stateful PBT, integrated shrinking, and edge-case bias).
