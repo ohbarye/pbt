@@ -67,6 +67,9 @@ module Pbt
           "  Shrunk #{@run_details.num_shrinks} time(s)",
           "  #{error_line}"
         ]
+        if @run_details.counterexample_path
+          lines << "  path: #{@run_details.counterexample_path.inspect}"
+        end
         if @run_details.stop_reason && @run_details.stop_reason != :no_shrink
           lines << "  (shrinking stopped early: #{@run_details.stop_reason})"
         end

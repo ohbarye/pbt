@@ -129,7 +129,7 @@ Pbt.assert(num_runs: 5, seed: 42, worker: :none) do
 end
 
 # @type var details: Pbt::Reporter::RunDetails
-details = Pbt.check(num_runs: 5, seed: 42, max_shrinks: 10, timeout: 5.0, no_shrink: false) do
+details = Pbt.check(num_runs: 5, seed: 42, examples: [{x: 0, y: 1}], max_shrinks: 10, timeout: 5.0, no_shrink: false) do
   Pbt.property(x: Pbt.integer, y: Pbt.integer) do |x:, y:|
     _ = [x, y]
   end
@@ -141,6 +141,12 @@ skips = details.num_skips
 # @type var stop_reason: Symbol?
 stop_reason = details.stop_reason
 _ = [failed, skips, stop_reason]
+
+# @type var path_details: Pbt::Reporter::RunDetails
+path_details = Pbt.check(seed: 42, path: "0", no_shrink: true, timeout: Rational(1, 2)) do
+  Pbt.property(Pbt.integer) { |_n| nil }
+end
+_ = path_details.failed
 
 # 4. Statistics
 # @type var stats: Pbt::Statistics[Symbol]
