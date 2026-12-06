@@ -138,21 +138,36 @@ module Pbt
       # @param runner [RunnerIterator]
       # @return [void]
       def run_it_in_sequential(property, runner)
-        runner.each_with_index do |val, index|
+        local_index = 0
+        loop do
           break if runner.check_deadline!(allow_first_case: true)
 
-          c = build_case(val, runner.case_index(index))
+          val = begin
+            runner.next_value
+          rescue StopIteration
+            break
+          end
+
+          break if runner.check_deadline!(allow_first_case: true)
+
+          c = build_case(val, runner.case_index(local_index))
+          local_index += 1
+          skipped = false
           begin
             property.run(c.val)
-            break if runner.handle_result(c)
           rescue PreconditionNotMet
-            break if runner.handle_skip
-          rescue *FATAL_EXCEPTIONS, Pbt::InvalidConfiguration, Pbt::Stateful::ModelError
+            skipped = true
+          rescue *FATAL_EXCEPTIONS
             raise
           # Catch all other exceptions including RSpec's ExpectationNotMet (It inherits Exception).
           rescue Exception => e # standard:disable Lint/RescueException:
             c.exception = e
-            break if runner.handle_result(c) # Ignore the rest of the cases when failure is accepted.
+          end
+
+          if skipped
+            break if runner.handle_skip
+          elsif runner.handle_result(c)
+            break # Ignore the rest of the cases when failure is accepted or budget exhausted.
           end
         end
       end
@@ -182,12 +197,17 @@ module Pbt
               break
             end
 
+            if runner.deadline_exceeded? && (!launched.empty? || !runner.allow_first_initial_case?)
+              runner.check_deadline!(allow_first_case: true) if launched.empty?
+              break
+            end
+
             c = build_case(val, runner.case_index(local_index))
             local_index += 1
             c.ractor = property.run_in_ractor(c.val)
             launched << c
           end
-        rescue *FATAL_EXCEPTIONS, Pbt::InvalidConfiguration, Pbt::Stateful::ModelError
+        rescue *FATAL_EXCEPTIONS
           raise
         rescue Exception => e # standard:disable Lint/RescueException
           generation_error = e
@@ -197,26 +217,25 @@ module Pbt
         evaluated_count = 0
         launched.each do |c|
           evaluated_count += 1
-          wait_ractor_result(c.ractor)
-          if runner.handle_result(c)
-            stopped = true
-            break
+          skipped = false
+          begin
+            wait_ractor_result(c.ractor)
+          rescue => e
+            cause = unwrap_ractor_exception(e)
+            if cause.is_a?(PreconditionNotMet)
+              skipped = true
+            else
+              raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
+              c.exception = cause
+            end
           end
-        rescue => e
-          cause = unwrap_ractor_exception(e)
-          if cause.is_a?(PreconditionNotMet)
+
+          if skipped
             if runner.handle_skip
               stopped = true
               break
             end
-
-            next
-          end
-          raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
-          raise cause if cause.is_a?(Pbt::InvalidConfiguration) || cause.is_a?(Pbt::Stateful::ModelError)
-
-          c.exception = cause
-          if runner.handle_result(c) # Ignore the rest of the cases when failure is accepted.
+          elsif runner.handle_result(c) # Ignore the rest of the cases when failure is accepted or budget exhausted.
             stopped = true
             break
           end
