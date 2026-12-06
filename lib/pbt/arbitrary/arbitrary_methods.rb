@@ -15,6 +15,16 @@ require "pbt/arbitrary/map_arbitrary"
 require "pbt/arbitrary/bind_arbitrary"
 require "pbt/arbitrary/float_arbitrary"
 require "pbt/arbitrary/filter_arbitrary"
+require "pbt/arbitrary/lazy_arbitrary"
+require "pbt/arbitrary/recursive_arbitrary"
+require "pbt/arbitrary/nilable_arbitrary"
+require "pbt/arbitrary/data_arbitrary"
+require "pbt/arbitrary/big_decimal_arbitrary"
+require "pbt/arbitrary/rational_arbitrary"
+require "pbt/arbitrary/unique_array_arbitrary"
+require "pbt/arbitrary/subarray_arbitrary"
+require "pbt/arbitrary/rng_arbitrary"
+require "pbt/arbitrary/encoding_string_arbitraries"
 
 module Pbt
   module Arbitrary
@@ -358,6 +368,144 @@ module Pbt
       # @return [Arbitrary<Time>]
       def future_time(base_time: Time.now, future_offset_seconds: 1576800000)
         time(base_time: base_time, past_offset_seconds: 0, future_offset_seconds: future_offset_seconds)
+      end
+
+      # Defer arbitrary construction until first use, enabling mutually recursive grammars.
+      #
+      # @yieldreturn [Arbitrary] Target arbitrary.
+      # @return [LazyArbitrary]
+      def lazy(&block)
+        LazyArbitrary.new(&block)
+      end
+
+      # Generate depth-bounded recursive data structures (JSON, ASTs, trees) with leaf-collapse shrinking.
+      #
+      # @param base [Arbitrary] Leaf arbitrary used at depth 0 and as base cases.
+      # @param max_depth [Integer] Maximum recursion depth (non-negative Integer). Default is `3`.
+      # @yieldparam child [Arbitrary] Arbitrary for the next shallower depth level.
+      # @yieldreturn [Arbitrary] Composite arbitrary built from `child`.
+      # @return [RecursiveArbitrary]
+      def recursive(base, max_depth: 3, &extend_block)
+        RecursiveArbitrary.new(base, max_depth: max_depth, &extend_block)
+      end
+
+      # Generate either `nil` or a value from `arb`, shrinking non-nil values toward `nil` first.
+      #
+      # @param arb [Arbitrary<T>] Wrapped arbitrary.
+      # @param nil_weight [Integer] Positive integer weight for `nil`. Default is `1`.
+      # @param value_weight [Integer] Positive integer weight for `arb`. Default is `4`.
+      # @return [NilableArbitrary<T>]
+      def nilable(arb, nil_weight: 1, value_weight: 4)
+        NilableArbitrary.new(arb, nil_weight: nil_weight, value_weight: value_weight)
+      end
+
+      # Generate instances of a Ruby `Data.define` or `Struct` class from per-field arbitraries.
+      #
+      # @param klass [Class] Subclass of `Data` or `Struct`.
+      # @param field_arbs [Hash<Symbol, Arbitrary>] Arbitraries matching `klass.members` exactly.
+      # @return [DataArbitrary]
+      def data(klass, **field_arbs)
+        DataArbitrary.new(klass, **field_arbs)
+      end
+
+      # Generate exact base-10 `BigDecimal` values. Requires `bigdecimal` lazily (zero runtime gemspec dependency).
+      #
+      # @param min [Integer, String, Rational, BigDecimal, nil] Inclusive finite lower bound.
+      # @param max [Integer, String, Rational, BigDecimal, nil] Inclusive finite upper bound.
+      # @param scale [Integer] Decimal precision scale (non-negative Integer). Default is `2`.
+      # @param allow_nan [Boolean] Whether `BigDecimal::NAN` may be generated. Default is `false`.
+      # @param allow_infinity [Boolean] Whether `+/-BigDecimal::INFINITY` may be generated when unbounded. Default is `false`.
+      # @return [BigDecimalArbitrary]
+      def big_decimal(min: nil, max: nil, scale: 2, allow_nan: false, allow_infinity: false)
+        BigDecimalArbitrary.new(
+          min: min,
+          max: max,
+          scale: scale,
+          allow_nan: allow_nan,
+          allow_infinity: allow_infinity
+        )
+      end
+
+      # Generate exact `Rational` values within optional bounds and maximum denominator.
+      #
+      # @param min [Integer, Rational, nil] Inclusive lower bound.
+      # @param max [Integer, Rational, nil] Inclusive upper bound.
+      # @param max_denominator [Integer] Positive maximum denominator. Default is `1_000`.
+      # @return [RationalArbitrary]
+      def rational(min: nil, max: nil, max_denominator: 1_000)
+        RationalArbitrary.new(min: min, max: max, max_denominator: max_denominator)
+      end
+
+      # Generate arrays of unique elements (optionally keyed via `by:` or a block).
+      #
+      # @param arb [Arbitrary<T>] Element arbitrary.
+      # @param min [Integer] Minimum array length. Default is `0`.
+      # @param max [Integer] Maximum array length. Default is `10`.
+      # @param empty [Boolean] Whether empty arrays are allowed when `min` is `0`. Default is `true`.
+      # @param by [Symbol, #call, nil] Optional key extractor (mutually exclusive with block).
+      # @param max_attempts [Integer] Max retries per slot on duplicate draws. Default is `100`.
+      # @return [UniqueArrayArbitrary<T>]
+      def unique_array(arb, min: 0, max: 10, empty: true, by: nil, max_attempts: 100, &block)
+        UniqueArrayArbitrary.new(arb, min: min, max: max, empty: empty, by: by, max_attempts: max_attempts, &block)
+      end
+
+      # Generate subarrays drawn from a fixed `elements` array without reusing indices.
+      #
+      # @param elements [Array<T>] Source array.
+      # @param min [Integer] Minimum subarray length. Default is `0`.
+      # @param max [Integer, nil] Maximum subarray length (defaults to `elements.size`).
+      # @param empty [Boolean] Whether empty subarrays are allowed when `min` is `0`. Default is `true`.
+      # @param ordered [Boolean] Preserve source ordering (`true`) or allow permutations (`false`). Default is `true`.
+      # @return [SubarrayArbitrary<T>]
+      def subarray(elements, min: 0, max: nil, empty: true, ordered: true)
+        SubarrayArbitrary.new(elements, min: min, max: max, empty: empty, ordered: ordered)
+      end
+
+      # Supply a deterministic, per-case `Random` instance (rewound automatically on every shrink/replay).
+      #
+      # @return [RngArbitrary]
+      def rng
+        RngArbitrary.new
+      end
+
+      # Generate raw `ASCII-8BIT` (`BINARY`) byte strings constrained by `bytesize`.
+      #
+      # @param min [Integer] Minimum byte length. Default is `0`.
+      # @param max [Integer] Maximum byte length. Default is `10`.
+      # @param empty [Boolean] Whether empty byte strings are allowed when `min` is `0`. Default is `true`.
+      # @return [BinaryStringArbitrary]
+      def binary_string(min: 0, max: 10, empty: true)
+        BinaryStringArbitrary.new(min: min, max: max, empty: empty)
+      end
+
+      # Generate valid `UTF-8` strings over all valid Unicode scalar values.
+      #
+      # @param min [Integer] Minimum character length. Default is `0`.
+      # @param max [Integer] Maximum character length. Default is `10`.
+      # @param empty [Boolean] Whether empty strings are allowed when `min` is `0`. Default is `true`.
+      # @return [EncodedStringArbitrary]
+      def utf8_string(min: 0, max: 10, empty: true)
+        encoded_string(Encoding::UTF_8, min: min, max: max, empty: empty)
+      end
+
+      # Generate valid strings in an explicit Ruby `Encoding` (e.g. `Encoding::Shift_JIS`, `"EUC-JP"`, `Encoding::UTF_16LE`).
+      #
+      # @param encoding [Encoding, String] Target non-dummy encoding.
+      # @param min [Integer] Minimum character length. Default is `0`.
+      # @param max [Integer] Maximum character length. Default is `10`.
+      # @param empty [Boolean] Whether empty strings are allowed when `min` is `0`. Default is `true`.
+      # @return [EncodedStringArbitrary]
+      def encoded_string(encoding, min: 0, max: 10, empty: true)
+        EncodedStringArbitrary.new(encoding, min: min, max: max, empty: empty)
+      end
+
+      # Generate `UTF-8`-tagged strings with guaranteed invalid byte sequences (`valid_encoding? == false`).
+      #
+      # @param min [Integer] Minimum byte length (>= 1). Default is `1`.
+      # @param max [Integer] Maximum byte length (>= min). Default is `10`.
+      # @return [InvalidUtf8StringArbitrary]
+      def invalid_utf8_string(min: 1, max: 10)
+        InvalidUtf8StringArbitrary.new(min: min, max: max)
       end
     end
   end

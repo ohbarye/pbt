@@ -91,6 +91,10 @@ module Pbt
         case obj
         when String
           obj.dup
+        when Pbt::Arbitrary::SeededRandom
+          cache[obj] = Pbt::Arbitrary::SeededRandom.new(obj.seed)
+        when ::Random
+          cache[obj] = obj.dup
         when Array
           res = []
           cache[obj] = res
@@ -137,6 +141,10 @@ module Pbt
           env.fetch(obj.step_id)
         when String
           detach ? obj.dup : obj
+        when Pbt::Arbitrary::SeededRandom
+          detach ? (cache[obj] = Pbt::Arbitrary::SeededRandom.new(obj.seed)) : obj
+        when ::Random
+          detach ? (cache[obj] = obj.dup) : obj
         when Array
           res = []
           cache[obj] = res

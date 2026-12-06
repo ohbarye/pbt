@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Features & Improvements
+- Expand built-in arbitraries with zero added runtime dependencies: `Pbt.lazy`, `Pbt.recursive`, `Pbt.nilable`, `Pbt.data` (`Data.define` / `Struct`), `Pbt.big_decimal` (lazy `require "bigdecimal"`), `Pbt.rational`, `Pbt.unique_array`, `Pbt.subarray`, `Pbt.rng` (rewound `SeededRandom`), `Pbt.binary_string`, `Pbt.utf8_string`, `Pbt.encoded_string`, and `Pbt.invalid_utf8_string` ([#97](https://github.com/ohbarye/pbt/issues/97)).
+
+### Compatibility Notes
+- `sig/manifest.yaml` now lists `bigdecimal` for `Pbt.big_decimal` RBS types; Steep users declaring stdlib libraries manually without `rbs collection` should add `library "bigdecimal"` to their `Steepfile`.
+
 ## [1.0.0] - 2026-11-27
 
 First stable `v1.0.0` release of `pbt` (zero runtime dependencies, Ruby 3.3+, bundled RBS signatures, stateful PBT, integrated shrinking, and edge-case bias).
