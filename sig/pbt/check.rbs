@@ -1,9 +1,10 @@
 module Pbt
   module Check
     FATAL_EXCEPTIONS: Array[singleton(Exception)]
+    SUPPORTED_WORKERS: Array[worker_mode]
 
     type worker_mode = :none | :ractor
-    type timeout_value = Integer | Float | Rational
+    type timeout_value = Numeric
 
     interface _Property
       def generate: (?Random rng) -> untyped

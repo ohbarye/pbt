@@ -201,7 +201,7 @@ RSpec.describe "Shrink/timeout controls and CI profiles (#95)" do
       expect(Pbt.configuration.no_shrink).to be(true)
     end
 
-    it "leaves stop_reason nil when shrinking naturally finishes on the exact budget boundary" do
+    it "leaves stop_reason nil when shrinking naturally finishes within budget and stops reading on budget exhaustion" do
       arb = Object.new
       def arb.generate(_rng = Random.new)
         10
@@ -211,13 +211,120 @@ RSpec.describe "Shrink/timeout controls and CI profiles (#95)" do
         (current == 10) ? [1, 2, 3].each : [].each
       end
 
-      details = Pbt.check(num_runs: 1, seed: 1, max_shrinks: 3) do
+      details = Pbt.check(num_runs: 1, seed: 1, max_shrinks: 4) do
         Pbt.property(arb) { |n| raise "only 10" if n == 10 }
       end
 
       expect(details.failed).to be(true)
       expect(details.counterexample).to eq(10)
       expect(details.stop_reason).to be_nil
+
+      # Does not peek/evaluate another shrink candidate after max_shrinks is exhausted
+      exploding_shrink_arb = Object.new
+      def exploding_shrink_arb.generate(_rng = Random.new)
+        10
+      end
+
+      def exploding_shrink_arb.shrink(current)
+        return [].each unless current == 10
+
+        Enumerator.new do |y|
+          y << 0
+          raise "shrinker should not be pulled after budget exhaustion"
+        end
+      end
+
+      [:none, :ractor].each do |worker|
+        details = Pbt.check(num_runs: 1, seed: 1, max_shrinks: 1, worker: worker) do
+          Pbt.property(exploding_shrink_arb) { |n| raise "only 10" if n == 10 }
+        end
+
+        expect(details.failed).to be(true)
+        expect(details.counterexample).to eq(10)
+        expect(details.counterexample_path).to eq("0")
+        expect(details.stop_reason).to eq(:max_shrinks)
+      end
+    end
+
+    it "leaves stop_reason nil when max_shrinks: 0 on a value with no shrink candidates" do
+      details = Pbt.check(num_runs: 1, seed: 1, max_shrinks: 0) do
+        Pbt.property(Pbt.constant(5)) { |_n| raise "boom" }
+      end
+
+      expect(details.failed).to be(true)
+      expect(details.counterexample).to eq(5)
+      expect(details.stop_reason).to be_nil
+    end
+
+    it "honors explicit max_shrinks above DEFAULT_MAX_SHRINK_STEPS" do
+      arb = Object.new
+      def arb.generate(_rng = Random.new)
+        10_005
+      end
+
+      def arb.shrink(current)
+        (current > 0) ? [current - 1].each : [].each
+      end
+
+      details = Pbt.check(num_runs: 1, seed: 1, max_shrinks: 20_000) do
+        Pbt.property(arb) { |_n| raise "always fails" }
+      end
+
+      expect(details.failed).to be(true)
+      expect(details.counterexample).to eq(0)
+      expect(details.stop_reason).to be_nil
+    end
+
+    it "does not run another case or generate extra values after timeout expires" do
+      # After case 1 exhausts timeout, case 2 must not even be generated
+      gen_calls = 0
+      slow_prop_arb = Object.new
+      slow_prop_arb.define_singleton_method(:generate) do |_rng = Random.new|
+        gen_calls += 1
+        raise "extra generate" if gen_calls == 2
+        1
+      end
+      slow_prop_arb.define_singleton_method(:shrink) { |_| [].each }
+
+      details = Pbt.check(num_runs: 5, seed: 1, timeout: 0.01) do
+        Pbt.property(slow_prop_arb) { |_n| sleep 0.02 }
+      end
+      expect(details.failed).to be(true)
+      expect(details.error_instance).to be_a(Pbt::TimeoutError)
+      expect(gen_calls).to eq(1)
+
+      # If generating case 2 itself exceeds timeout, neither :none nor :ractor runs predicate on case 2
+      [:none, :ractor].each do |worker|
+        n_gen = 0
+        slow_gen_arb = Object.new
+        slow_gen_arb.define_singleton_method(:generate) do |_rng = Random.new|
+          n_gen += 1
+          sleep 0.04 if n_gen == 2
+          n_gen
+        end
+        slow_gen_arb.define_singleton_method(:shrink) { |_| [].each }
+
+        details = Pbt.check(num_runs: 2, seed: 1, timeout: 0.02, worker: worker) do
+          Pbt.property(slow_gen_arb) { |v| raise "ran expired case" if v == 2 }
+        end
+        expect(details.failed).to be(true)
+        expect(details.error_instance).to be_a(Pbt::TimeoutError)
+      end
+    end
+
+    it "preserves recording predicate-raised Pbt::InvalidConfiguration as a property failure" do
+      details = Pbt.check(num_runs: 1, seed: 1) do
+        Pbt.property(Pbt.constant(1)) { |_n| raise Pbt::InvalidConfiguration, "user error" }
+      end
+
+      expect(details.failed).to be(true)
+      expect(details.error_instance).to be_a(Pbt::InvalidConfiguration)
+      expect(details.error_message).to eq("user error")
+    end
+
+    it "rejects non-boolean verbose and thread_report_on_exception in profiles and checks" do
+      expect { Pbt.register_profile(:bad_verbose, verbose: "yes") }.to raise_error(Pbt::InvalidConfiguration, /verbose/)
+      expect { Pbt.register_profile(:bad_tre, thread_report_on_exception: "no") }.to raise_error(Pbt::InvalidConfiguration, /thread_report_on_exception/)
     end
 
     it "accepts Rational timeout values" do
