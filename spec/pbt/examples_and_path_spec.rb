@@ -381,5 +381,95 @@ RSpec.describe "Pinned examples and direct path replay (#94)" do
         end
       }.to raise_error(Pbt::InvalidConfiguration, /out of range at depth 1/)
     end
+
+    it "reproduces identical counterexamples via path: even when predicates mutate mutable inputs in place" do
+      bare_arb = Object.new
+      def bare_arb.generate(_rng = Random.new)
+        [10]
+      end
+
+      def bare_arb.shrink(arr)
+        (arr[0] > 0) ? [[arr[0] - 1]].each : [].each
+      end
+
+      sample_arb = Pbt.integer(min: 10, max: 10).map { |n| Array.new(1, n) }
+
+      [bare_arb, sample_arb].each do |arb|
+        details = Pbt.check(num_runs: 1, seed: 1) do
+          Pbt.property(arb) do |arr|
+            arr[0] -= 2
+            raise "too large" if arr[0] >= 7
+          end
+        end
+
+        expect(details.failed).to be(true)
+        expect(details.counterexample).to eq([9]).or eq([10])
+
+        replayed = Pbt.check(seed: 1, path: details.counterexample_path, no_shrink: true) do
+          Pbt.property(arb) do |arr|
+            arr[0] -= 2
+            raise "too large" if arr[0] >= 7
+          end
+        end
+
+        expect(replayed.failed).to be(true)
+        expect(replayed.counterexample).to eq(details.counterexample)
+      end
+    end
+
+    it "enforces timeout before executing a 1-segment path target when advancing exceeds the deadline" do
+      gen_count = 0
+      slow_arb = Object.new
+      slow_arb.define_singleton_method(:generate) do |_rng = Random.new|
+        gen_count += 1
+        sleep 0.04 if gen_count == 2
+        gen_count
+      end
+      slow_arb.define_singleton_method(:shrink) { |_| [].each }
+
+      details = Pbt.check(seed: 1, path: "1", timeout: 0.02, no_shrink: true) do
+        Pbt.property(slow_arb) { |v| raise "should not run #{v}" }
+      end
+
+      expect(details.failed).to be(true)
+      expect(details.error_instance).to be_a(Pbt::TimeoutError)
+      expect(details.stop_reason).to eq(:timeout)
+    end
+
+    it "rejects stateful path replay when the failure signature drifts from the initial run" do
+      build_prop = lambda do |drifted:|
+        Pbt.stateful(min_steps: 2, max_steps: 4) do |m|
+          m.initial_state 0
+          m.sut { |init| [init] }
+          m.command(:add) do |c|
+            c.arguments Pbt.integer(min: 4, max: 6)
+            c.next_state { |s, n, _ref| s + n }
+            c.run { |sut, n| sut[0] += n }
+            c.verify do |ctx|
+              if drifted
+                raise ArgumentError, "big" if ctx.after >= 8
+                raise ZeroDivisionError, "mid" if ctx.after >= 6
+              elsif ctx.after >= 6
+                raise ArgumentError, "big"
+              end
+            end
+          end
+        end
+      end
+
+      seed = (1..50).find do |candidate_seed|
+        d = Pbt.check(num_runs: 10, seed: candidate_seed) { build_prop.call(drifted: false) }
+        next false unless d.failed && d.counterexample_path.include?(":")
+
+        begin
+          Pbt.check(seed: candidate_seed, path: d.counterexample_path, no_shrink: true) { build_prop.call(drifted: true) }
+          false
+        rescue Pbt::InvalidConfiguration => e
+          e.message.include?("different failure signature")
+        end
+      end
+
+      expect(seed).not_to be_nil
+    end
   end
 end

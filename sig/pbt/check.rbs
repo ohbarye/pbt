@@ -1,9 +1,10 @@
 module Pbt
   module Check
     FATAL_EXCEPTIONS: Array[singleton(Exception)]
+    SUPPORTED_WORKERS: Array[worker_mode]
 
     type worker_mode = :none | :ractor
-    type timeout_value = Integer | Float | Rational
+    type timeout_value = Numeric
 
     interface _Property
       def generate: (?Random rng) -> untyped
@@ -81,6 +82,7 @@ module Pbt
       def hooks?: () -> bool
       def generate: (?Random rng) -> untyped
       def generate_for_check: (Random rng) -> untyped
+      def validate_example!: (untyped example, index: Integer) -> void
       def shrink: (untyped val) -> Enumerator[untyped, untyped]
       def run: (untyped val) -> void
       def run_in_ractor: (untyped val) -> Ractor

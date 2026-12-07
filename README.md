@@ -319,21 +319,21 @@ Pbt::PropertyFailure:
   counterexample: [0, -1]
   Shrunk 40 time(s)
   Got RuntimeError: Sort algorithm is wrong.
-  path: "22:0:1:..."
+  path: "22:0:1:0"
   # and backtraces
 ```
 
 You can reproduce the failure by passing the `seed:` (and optionally `path:` to jump directly to the minimized counterexample without re-running shrinking) to `Pbt.assert`:
 
 ```ruby
-Pbt.assert(seed: 43738985293126714007411539287084402325, path: "22:0:1:...") do
+Pbt.assert(seed: 43738985293126714007411539287084402325, path: "22:0:1:0") do
   Pbt.property(Pbt.array(Pbt.integer)) do |numbers|
     # your test
   end
 end
 ```
 
-Pass `no_shrink: true` alongside `path:` to run only that exact target case. Once a bug is fixed, pin the regression input with `examples:` so it always runs before random generation without disturbing the RNG stream:
+`path:` ignores `num_runs:` and `max_skips:`. Pass `no_shrink: true` alongside `path:` to run only that exact target case for stateless properties. Once a bug is fixed, pin the regression input with `examples:` so it always runs before random generation without disturbing the RNG stream (if `Pbt.assume` skips a pinned example, it is recorded in `num_skips` without failing the run):
 
 ```ruby
 Pbt.assert(examples: [[0, -1], []]) do
@@ -343,7 +343,7 @@ Pbt.assert(examples: [[0, -1], []]) do
 end
 ```
 
-For `Pbt.stateful`, prefer `property.replay(details.counterexample)` or passing `[details.counterexample]` in `examples:` to re-verify a minimized `Pbt::Stateful::Run`.
+For `Pbt.stateful`, `path:` replay executes intermediate runs along the path to reconstruct shrink candidates (even with `no_shrink: true`). Prefer `property.replay(details.counterexample)` or passing `[details.counterexample]` in `examples:` to re-verify a minimized `Pbt::Stateful::Run` directly.
 
 ### Verbose mode
 
