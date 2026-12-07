@@ -28,6 +28,7 @@ module Pbt
       # @param max_batch_size [Integer, nil] Optional cap on initial batch size (used for Ractor timeout chunking).
       # @param run_execution [Reporter::RunExecution, nil] Optional existing execution state (e.g. after `examples:`).
       # @param seen_bare_failures [Hash, nil] Optional pre-populated seen bare failure map (e.g. from `path:` replay).
+      # @param initial_failure [Exception, nil] Optional initial failure exception (e.g. from stateful `path:` replay).
       def initialize(
         source_values,
         property,
@@ -41,7 +42,8 @@ module Pbt
         timeout: nil,
         max_batch_size: nil,
         run_execution: nil,
-        seen_bare_failures: nil
+        seen_bare_failures: nil,
+        initial_failure: nil
       )
         @run_execution = run_execution || Reporter::RunExecution.new(verbose)
         @property = property
@@ -59,7 +61,7 @@ module Pbt
         @random_successes = 0
         @random_skips = 0
         @seen_bare_failures = seen_bare_failures ? seen_bare_failures.dup : {}
-        @initial_failure = nil
+        @initial_failure = initial_failure
         @initial_offset = 0
         @shrink_level_offset = 0
         @shrink_stopped = false
@@ -132,7 +134,7 @@ module Pbt
 
       # Check deadline before running a case and record timeout state if expired.
       #
-      # @param allow_first_case [Boolean] Allow running at least one case when no runs have executed yet.
+      # @param allow_first_case [Boolean] Allow running at least one case when no runs/examples have executed yet.
       # @return [Boolean] true if execution should stop due to timeout
       def check_deadline!(allow_first_case: false)
         return false unless deadline_exceeded?
@@ -147,8 +149,9 @@ module Pbt
         return false if @target_runs && @random_successes >= @target_runs
         return false if allow_first_case && @run_execution.num_successes.zero? && @run_execution.num_skips.zero?
 
+        run_label = (@run_execution.num_successes > @random_successes) ? "random run(s)" : "run(s)"
         error = TimeoutError.new(
-          "Property timed out after #{@timeout}s (#{@random_successes}/#{@target_runs} run(s) completed)"
+          "Property timed out after #{@timeout}s (#{@random_successes}/#{@target_runs} #{run_label} completed)"
         )
         @run_execution.record_timeout(error)
         @next_values = [].each

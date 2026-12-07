@@ -74,6 +74,7 @@ module Pbt
       ) { (*untyped, **untyped) -> untyped } -> void
       def generate: (?Random rng) -> untyped
       def generate_for_check: (Random rng) -> untyped
+      def validate_example!: (untyped example, index: Integer) -> void
       def shrink: (untyped val) -> Enumerator[untyped, untyped]
       def run: (untyped val) -> void
       def run_in_ractor: (untyped val) -> Ractor
