@@ -25,6 +25,7 @@ module Pbt
       # @param no_shrink [Boolean] Whether shrinking was disabled via `no_shrink: true`.
       # @param deadline [Float, nil] Monotonic clock deadline in seconds, or `nil`.
       # @param timeout [Numeric, nil] Configured timeout duration for error messages.
+      # @param max_batch_size [Integer, nil] Optional cap on initial batch size (used for Ractor timeout chunking).
       # @param run_execution [Reporter::RunExecution, nil] Optional existing execution state (e.g. after `examples:`).
       # @param seen_bare_failures [Hash, nil] Optional pre-populated seen bare failure map (e.g. from `path:` replay).
       # @param initial_failure [Exception, nil] Optional initial failure exception (e.g. from stateful `path:` replay).
@@ -254,11 +255,13 @@ module Pbt
             if c.exception.primary_error.nil?
               # Do not mask the real counterexample with a cleanup-only failure introduced on a smaller candidate.
               @run_execution.record_stop_reason(:cleanup_error)
+              @shrink_stopped = true
               @next_values = [].each
               return true
             end
             if @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception.primary_error)
               @run_execution.record_stop_reason(:cleanup_error)
+              @shrink_stopped = true
               @next_values = [].each
               return true
             end
@@ -272,7 +275,12 @@ module Pbt
           @shrink_steps += 1 if was_shrinking
 
           if is_cleanup_error
-            @run_execution.record_stop_reason(:no_shrink) if @no_shrink
+            if @no_shrink
+              @run_execution.record_stop_reason(:no_shrink)
+            elsif was_shrinking
+              @run_execution.record_stop_reason(:cleanup_error)
+            end
+            @shrink_stopped = true
             @next_values = [].each
             return true
           end

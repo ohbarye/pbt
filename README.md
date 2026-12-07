@@ -128,7 +128,7 @@ Pbt.assert do
 end
 ```
 
-- Execution order: outer `.around` -> inner `.around` -> `.before` (declaration order) -> predicate -> `.after` (reverse declaration order, always executed even on failure, `Pbt.assume` skip, or non-local exit).
+- Execution order: outer `.around` (first declared) -> inner `.around` -> `.before` (declaration order) -> predicate -> `.after` (reverse declaration order, always executed even on failure, `Pbt.assume` skip, or non-local exit).
 - `around` hooks must call `run.call` synchronously once per iteration; omitting or repeating `run.call` raises `Pbt::InvalidConfiguration`.
 - If a cleanup hook raises, `Pbt::CleanupError` preserves both `primary_error` and `cleanup_error` and halts shrinking so corrupted state is not reused.
 - Properties with lifecycle hooks run sequentially under `worker: :none` (explicit `worker: :ractor` raises `Pbt::InvalidConfiguration`). For stateful properties, use `m.sut` / `m.teardown` or `m.around` inside `Pbt.stateful`.

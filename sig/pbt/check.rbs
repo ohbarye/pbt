@@ -65,16 +65,13 @@ module Pbt
     end
 
     class Property
-      attr_reader source_property: Property?
-
       def initialize: (
         Arbitrary::_Arbitrary[untyped] arb,
         ?keyword_args: bool,
         ?splat_args: bool,
         ?positional_arity: Integer?,
         ?keyword_keys: Array[Symbol]?,
-        ?hooks: untyped,
-        ?source_property: Property?
+        ?hooks: untyped
       ) { (*untyped, **untyped) -> untyped } -> void
       def before: () { () -> untyped } -> Property
       def after: () { () -> untyped } -> Property

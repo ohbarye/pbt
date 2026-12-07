@@ -213,14 +213,15 @@ RSpec.describe "Per-iteration lifecycle hooks for stateless properties (#96)" do
     expect(details.stop_reason).to eq(:cleanup_error)
   end
 
-  it "runs after hooks and preserves propagation on InvalidConfiguration, Interrupt, and throw" do
+  it "runs after hooks and preserves propagation on predicate InvalidConfiguration, Interrupt, and throw" do
     after_ran = 0
-    expect {
-      Pbt.check(num_runs: 1, seed: 1) do
-        Pbt.property(Pbt.constant(1)) { |_n| raise Pbt::InvalidConfiguration, "bad cfg" }
-          .after { after_ran += 1 }
-      end
-    }.to raise_error(Pbt::InvalidConfiguration, "bad cfg")
+    details = Pbt.check(num_runs: 1, seed: 1) do
+      Pbt.property(Pbt.constant(1)) { |_n| raise Pbt::InvalidConfiguration, "bad cfg" }
+        .after { after_ran += 1 }
+    end
+    expect(details.failed).to be(true)
+    expect(details.error_instance).to be_a(Pbt::InvalidConfiguration)
+    expect(details.error_message).to eq("bad cfg")
     expect(after_ran).to eq(1)
 
     # Fatal exception must not be wrapped in CleanupError even if around ensure also raises
@@ -259,16 +260,110 @@ RSpec.describe "Per-iteration lifecycle hooks for stateless properties (#96)" do
     end
   end
 
-  it "rejects around hook returning while run is suspended in a Fiber" do
+  it "rejects around hook calling run from another Fiber or after around returns" do
     expect {
       Pbt.check(num_runs: 1, seed: 1) do
-        Pbt.property(Pbt.constant(1)) { |_n| Fiber.yield }
+        Pbt.property(Pbt.constant(1)) { |_n| nil }
           .around do |run|
             f = Fiber.new { run.call }
             f.resume
           end
       end
-    }.to raise_error(Pbt::InvalidConfiguration, /must let run complete/)
+    }.to raise_error(Pbt::InvalidConfiguration, /same Fiber/)
+
+    saved_run = nil
+    expect {
+      Pbt.check(num_runs: 1, seed: 1) do
+        Pbt.property(Pbt.constant(1)) { |_n| nil }
+          .around { |run| saved_run = run }
+      end
+    }.to raise_error(Pbt::InvalidConfiguration, /call run exactly once/)
+
+    expect { saved_run.call }.to raise_error(Pbt::InvalidConfiguration, /after returning/)
+  end
+
+  it "propagates after hook errors on non-local exit and runs earlier after hooks when a later after throws" do
+    caught_details = catch(:escape) do
+      Pbt.check(num_runs: 1, seed: 1) do
+        Pbt.property(Pbt.constant(1)) { |_| throw(:escape, :escaped) }
+          .after { raise IOError, "cleanup failed during throw" }
+      end
+    end
+    expect(caught_details).to be_a(Pbt::Reporter::RunDetails)
+    expect(caught_details.failed).to be(true)
+    expect(caught_details.error_instance).to be_a(Pbt::CleanupError)
+    expect(caught_details.error_instance.cleanup_error).to be_a(IOError)
+
+    expect {
+      catch(:escape) do
+        Pbt.check(num_runs: 1, seed: 1) do
+          Pbt.property(Pbt.constant(1)) { |_| throw(:escape, :escaped) }
+            .after { raise Interrupt, "ctrl-c during throw" }
+        end
+      end
+    }.to raise_error(Interrupt, "ctrl-c during throw")
+
+    events = []
+    result = catch(:done) do
+      Pbt.check(num_runs: 1, seed: 1) do
+        Pbt.property(Pbt.constant(1)) { |_| events << :pred }
+          .after { events << :after1 }
+          .after do
+            events << :after2
+            throw(:done, :thrown)
+          end
+      end
+    end
+    expect(result).to eq(:thrown)
+    expect(events).to eq([:pred, :after2, :after1])
+  end
+
+  it "does not overwrite real counterexample on nested after + around cleanup failures during shrinking" do
+    current = nil
+    details = Pbt.check(num_runs: 20, seed: 42) do
+      Pbt.property(Pbt.integer(min: 0, max: 100)) do |n|
+        current = n
+        raise ArgumentError, "bug" if n >= 10
+      end
+        .after { raise IOError, "inner" if current && current < 5 }
+        .around do |run|
+          run.call
+        ensure
+          raise StandardError, "outer" if current && current < 5
+        end
+    end
+
+    expect(details.failed).to be(true)
+    expect(details.counterexample).to be >= 10
+    expect(details.error_instance).to be_a(ArgumentError)
+    expect(details.stop_reason).to eq(:cleanup_error)
+  end
+
+  it "records stop_reason :cleanup_error when shrinking stops on a CleanupError with matching primary error" do
+    details = Pbt.check(num_runs: 20, seed: 42) do
+      current = nil
+      Pbt.property(Pbt.integer(min: 0, max: 100)) do |n|
+        current = n
+        raise ArgumentError, "bug" if n >= 10
+      end.after do
+        raise IOError, "cleanup broke" if current && current >= 10 && current < 50
+      end
+    end
+
+    expect(details.failed).to be(true)
+    if details.error_instance.is_a?(Pbt::CleanupError) && details.num_shrinks > 0
+      expect(details.stop_reason).to eq(:cleanup_error)
+    end
+  end
+
+  it "rejects hooks with negative arities requiring positional args or required keyword args" do
+    prop = Pbt.property(Pbt.constant(1)) { |_n| nil }
+
+    expect { prop.before(&->(a, *rest) { [a, rest] }) }.to raise_error(ArgumentError, /before/)
+    expect { prop.after(&->(a, *rest) { [a, rest] }) }.to raise_error(ArgumentError, /after/)
+    expect { prop.before { |kw:| kw } }.to raise_error(ArgumentError, /before/)
+    expect { prop.after { |kw:| kw } }.to raise_error(ArgumentError, /after/)
+    expect { prop.around { |run, kw:| [run, kw] } }.to raise_error(ArgumentError, /around/)
   end
 
   it "rejects explicit worker: :ractor and falls back to :none when global worker is :ractor" do
