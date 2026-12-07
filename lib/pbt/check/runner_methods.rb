@@ -211,7 +211,7 @@ module Pbt
         if value.is_a?(Arbitrary::Sample)
           Case.new(val: Arbitrary::RngArbitrary.rewind(value.value), sample: value, index: index)
         else
-          Case.new(val: value, index: index)
+          Case.new(val: Arbitrary::RngArbitrary.rewind(value), index: index)
         end
       end
 

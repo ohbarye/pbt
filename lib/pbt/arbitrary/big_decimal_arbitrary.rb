@@ -75,7 +75,7 @@ module Pbt
 
       # @see Arbitrary#shrink
       def shrink(current)
-        return [].each if @empty || @finite_empty || !defined?(::BigDecimal) || !current.is_a?(::BigDecimal)
+        return [].each if @finite_empty || !cover?(current)
 
         target_scaled = 0.clamp(@min_scaled || -Float::INFINITY, @max_scaled || Float::INFINITY)
         target_bd = unscaled_to_big_decimal(target_scaled)

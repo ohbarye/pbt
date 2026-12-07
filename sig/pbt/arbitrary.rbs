@@ -151,7 +151,14 @@ module Pbt
         ?empty: bool,
         ?by: (Symbol | ^(untyped) -> untyped | _Callable)?,
         ?max_attempts: Integer
-      ) ?{ (T) -> untyped } -> void
+      ) -> void
+                    | (
+        _Arbitrary[T] value_arb,
+        ?min: Integer,
+        ?max: Integer,
+        ?empty: bool,
+        ?max_attempts: Integer
+      ) { (T) -> untyped } -> void
     end
 
     class SubarrayArbitrary[out T = untyped] < Arbitrary[Array[T]]
@@ -160,6 +167,8 @@ module Pbt
 
     class SeededRandom < Random
       def inspect: () -> String
+      def eql?: (untyped other) -> bool
+      def hash: () -> Integer
     end
 
     class RngSample < Sample[Random]
@@ -240,7 +249,14 @@ module Pbt
         ?empty: bool,
         ?by: (Symbol | ^(untyped) -> untyped | _Callable)?,
         ?max_attempts: Integer
-      ) ?{ (T) -> untyped } -> UniqueArrayArbitrary[T]
+      ) -> UniqueArrayArbitrary[T]
+                      | [T] (
+        _Arbitrary[T] arb,
+        ?min: Integer,
+        ?max: Integer,
+        ?empty: bool,
+        ?max_attempts: Integer
+      ) { (T) -> untyped } -> UniqueArrayArbitrary[T]
       def subarray: [T] (Array[T] elements, ?min: Integer, ?max: Integer?, ?empty: bool, ?ordered: bool) -> SubarrayArbitrary[T]
       def rng: () -> RngArbitrary
       def binary_string: (?min: Integer, ?max: Integer, ?empty: bool) -> BinaryStringArbitrary

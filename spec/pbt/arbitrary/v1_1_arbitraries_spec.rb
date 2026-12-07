@@ -498,6 +498,178 @@ RSpec.describe "Expanded built-in arbitraries (#97)" do
       expect(min2_details.failed).to be(true)
       expect(min2_details.counterexample.bytes).to eq([0x00, 0x80])
       expect(min2_details.num_shrinks).to be < 50
+
+      # Shrinks to canonical minimum at lengths strictly above min
+      above_min = Pbt.check(num_runs: 20, seed: 42) do
+        Pbt.property(Pbt.invalid_utf8_string(min: 2, max: 30)) do |s|
+          raise "too long" if s.bytesize > 3
+        end
+      end
+      expect(above_min.failed).to be(true)
+      expect(above_min.counterexample.bytes).to eq([0x00, 0x00, 0x00, 0x80])
+    end
+  end
+
+  describe "review regression coverage" do
+    it "handles Pbt.rng inside Set, bare constants, cyclic Array/Data, identity hashes, and Structs overriding #members" do
+      # Struct overriding #members must never break runner rewind
+      member_struct = Struct.new(:members).new(1)
+      details = Pbt.check(num_runs: 1, seed: 1) do
+        Pbt.property(Pbt.integer.map { member_struct }) { |s| expect(s.members).to eq(1) }
+      end
+      expect(details.failed).to be(false)
+
+      # Set containing SeededRandom rewinds on every shrink
+      set_draws = []
+      set_details = Pbt.check(num_runs: 10, seed: 12) do
+        Pbt.property(Pbt.integer(min: 1, max: 100), Pbt.set(Pbt.rng, min: 1, max: 1)) do |n, s|
+          r = s.first
+          set_draws << [r.seed, r.rand(1_000_000)]
+          raise "fail" if n >= 2
+        end
+      end
+      expect(set_details.failed).to be(true)
+      ce_seed = set_details.counterexample[1].first.seed
+      expect(set_draws.select { |s, _| s == ce_seed }.map(&:last).uniq.size).to eq(1)
+
+      # Bare non-Sample constant(SeededRandom) also rewinds across runs
+      seeded = Pbt.rng.generate(Random.new(7))
+      expected_draw = Random.new(seeded.seed).rand(1_000_000)
+      bare_draws = []
+      Pbt.assert(num_runs: 3, seed: 1) do
+        Pbt.property(Pbt.constant(seeded)) { |r| bare_draws << r.rand(1_000_000) }
+      end
+      expect(bare_draws).to eq([expected_draw, expected_draw, expected_draw])
+
+      # Cyclic Array and cyclic Data <-> Array preserve cycle identity and rewind SeededRandom
+      sr = Pbt.rng.generate(Random.new(9))
+      expected_sr = Random.new(sr.seed).rand(1_000_000)
+      sr.rand(1_000_000)
+      cyc = [sr]
+      cyc << cyc
+      rew_cyc = Pbt::Arbitrary::RngArbitrary.rewind(cyc)
+      expect(rew_cyc[1].equal?(rew_cyc)).to be(true)
+      expect(rew_cyc[0].rand(1_000_000)).to eq(expected_sr)
+
+      cyc_data_cls = Data.define(:arr)
+      a = []
+      d = cyc_data_cls.new(arr: a)
+      a << d << sr
+      rew_d = Pbt::Arbitrary::RngArbitrary.rewind(d)
+      expect(rew_d.arr[0].equal?(rew_d)).to be(true)
+      expect(rew_d.arr[1].rand(1_000_000)).to eq(expected_sr)
+
+      # Stateful Resolver deep_dup also preserves cyclic Data <-> Array
+      dup_d = Pbt::Stateful::Resolver.deep_dup(d)
+      expect(dup_d.arr[0].equal?(dup_d)).to be(true)
+      expect(dup_d.arr[1].rand(1_000_000)).to eq(expected_sr)
+
+      # compare_by_identity and default hashes keep metadata on rewind
+      id_hash = Hash.new(99).compare_by_identity
+      k1 = +"k"
+      k2 = +"k"
+      id_hash[k1] = sr
+      id_hash[k2] = 2
+      rew_hash = Pbt::Arbitrary::RngArbitrary.rewind(id_hash)
+      expect(rew_hash.compare_by_identity?).to be(true)
+      expect(rew_hash.size).to eq(2)
+      expect(rew_hash[:missing]).to eq(99)
+
+      # SeededRandom eql? / hash match Random#==
+      r1 = Pbt::Arbitrary::SeededRandom.new(123)
+      r2 = Pbt::Arbitrary::SeededRandom.new(123)
+      expect(r1).to eql(r2)
+      expect(r1.hash).to eq(r2.hash)
+    end
+
+    it "handles Data.define(:to_h), coercing initialize, and unconfigured Data/Struct subclasses in Pbt.data" do
+      to_h_cls = Data.define(:to_h)
+      to_h_arb = Pbt.data(to_h_cls, to_h: Pbt.constant(1))
+      inst = to_h_arb.generate(Random.new(1))
+      expect(to_h_arb.cover?(inst)).to be(true)
+      expect(to_h_arb.shrink(inst).to_a).to eq([])
+
+      coercing_data = Data.define(:id) { def initialize(id:) = super(id: id.to_s) }
+      details = Pbt.check(num_runs: 30, seed: 1) do
+        Pbt.property(Pbt.data(coercing_data, id: Pbt.integer(min: 0, max: 1_000))) do |x|
+          raise "long id" if x.id.size > 2
+        end
+      end
+      expect(details.failed).to be(true)
+      expect(details.counterexample.id).to eq("100")
+
+      neg_struct = Struct.new(:x) do
+        def initialize(x)
+          super(-x)
+        end
+      end
+      neg_arb = Pbt.data(neg_struct, x: Pbt.integer(min: 1, max: 3))
+      expect(neg_arb.cover?(neg_arb.generate(Random.new(1)))).not_to be(false)
+
+      norm_struct = Struct.new(:x) do
+        def initialize(x)
+          super((x == 0) ? 1 : x)
+        end
+      end
+      norm_arb = Pbt.data(norm_struct, x: Pbt.integer(min: 0, max: 3))
+      expect(norm_arb.shrink(norm_struct.new(1)).to_a).not_to include(norm_struct.new(1))
+
+      expect { Pbt.data(Class.new(Data)) }.to raise_error(ArgumentError)
+      expect { Pbt.data(Class.new(Struct)) }.to raise_error(ArgumentError)
+    end
+
+    it "clamps Pbt.subarray max in dependent generators and guards bare shrink with cover?" do
+      arb = Pbt.array(Pbt.integer, min: 1, max: 5).flat_map { |xs| Pbt.subarray(xs, min: 1, max: 3) }
+      details = Pbt.check(num_runs: 30, seed: 42) do
+        Pbt.property(arb) { |sub| raise "non-empty" unless sub.empty? }
+      end
+      expect(details.failed).to be(true)
+      expect(details.counterexample.size).to eq(1)
+
+      expect(Pbt.subarray([:a, :b], min: 1).shrink([:x, :y]).to_a).to eq([])
+      expect(Pbt.big_decimal(allow_nan: false).shrink(BigDecimal::NAN).to_a).to eq([])
+      expect(Pbt.rational(max_denominator: 5).shrink(Rational(1, 99)).to_a).to eq([])
+    end
+
+    it "preserves Pbt.recursive leaf collapse across multi-step shrinks, bare shrink, and custom _Arbitrary base" do
+      rec = Pbt.recursive(Pbt.integer(min: 1, max: 5), max_depth: 2) { |c| Pbt.array(c, min: 2, max: 3) }
+      details = Pbt.check(num_runs: 50, seed: 42) do
+        Pbt.property(rec, Pbt.integer(min: 0, max: 10)) do |tree, k|
+          raise "fail" if tree.is_a?(Array) || k == 0
+        end
+      end
+      expect(details.failed).to be(true)
+      expect(details.counterexample).to eq([1, 0])
+
+      fixed_rec = Pbt.recursive(Pbt.constant(0), max_depth: 2) { |child| Pbt.tuple(child) }
+      expect(fixed_rec.shrink([[0]]).to_a).to include(0)
+
+      duck_base = Object.new
+      def duck_base.generate(_rng = Random.new)
+        1
+      end
+
+      def duck_base.shrink(_current)
+        [].each
+      end
+
+      duck_rec = Pbt.recursive(duck_base, max_depth: 1) { |child| child.map { |v| [v, 0] } }
+      val = duck_rec.generate(Random.new(1))
+      expect(val == 1 || val == [1, 0]).to be(true)
+    end
+
+    it "returns false from Pbt.unique_array#cover? when by: raises KeyError on out-of-domain elements" do
+      custom_arb = Object.new
+      def custom_arb.generate(_rng = Random.new)
+        {id: 1}
+      end
+
+      def custom_arb.shrink(_current)
+        [].each
+      end
+
+      arb = Pbt.unique_array(custom_arb, min: 0, max: 2, by: ->(h) { h.fetch(:id) })
+      expect(arb.cover?([{}])).to be(false)
     end
   end
 end

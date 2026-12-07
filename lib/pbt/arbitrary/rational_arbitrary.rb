@@ -72,7 +72,7 @@ module Pbt
 
       # @see Arbitrary#shrink
       def shrink(current)
-        return [].each if @empty || !current.is_a?(Rational)
+        return [].each unless cover?(current)
 
         target = compute_target(current)
         return [].each if current == target

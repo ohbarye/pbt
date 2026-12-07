@@ -140,7 +140,7 @@ module Pbt
 
           key = begin
             extract_key(item)
-          rescue NoMethodError, TypeError
+          rescue
             return false
           end
           return false if seen_keys.key?(key)

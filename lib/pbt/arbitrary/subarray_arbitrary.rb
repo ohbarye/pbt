@@ -17,15 +17,12 @@ module Pbt
         @elements = elements.dup.freeze
         resolved_max = max.nil? ? @elements.size : max
         raise ArgumentError, "max must be a non-negative Integer, got #{resolved_max.inspect}" unless resolved_max.is_a?(Integer) && resolved_max >= 0
-        if resolved_max > @elements.size
-          raise ArgumentError, "max (#{resolved_max}) cannot exceed elements size (#{@elements.size})"
-        end
 
         min = 1 if min.zero? && !empty
         @min_length = min
-        @max_length = resolved_max
+        @max_length = [resolved_max, @elements.size].min
         @ordered = !!ordered
-        @empty = @min_length > @max_length || @min_length > @elements.size
+        @empty = min > resolved_max || @min_length > @max_length
         @length_arb = @empty ? nil : IntegerArbitrary.new(@min_length, @max_length)
       end
 
@@ -61,7 +58,7 @@ module Pbt
 
       # @see Arbitrary#shrink
       def shrink(current)
-        return [].each if @empty || !current.is_a?(Array)
+        return [].each unless cover?(current)
 
         Enumerator.new do |y|
           if current.size > @min_length

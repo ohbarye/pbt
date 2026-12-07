@@ -147,7 +147,7 @@ Pbt.ascii_char.generate               # => "a"
 Pbt.ascii_string.generate             # => "aagjZfao"
 Pbt.utf8_string.generate              # => valid UTF-8 Unicode scalar string
 Pbt.binary_string.generate            # => raw ASCII-8BIT byte string
-Pbt.encoded_string(Encoding::Shift_JIS).generate # => valid string in the requested encoding
+Pbt.encoded_string(Encoding::Shift_JIS).generate # => valid string drawn from representable characters in the requested encoding
 Pbt.invalid_utf8_string.generate      # => UTF-8-tagged string with invalid byte sequence
 
 Pbt.boolean.generate                  # => true or false
@@ -191,7 +191,7 @@ Pbt.integer(min: 0, max: 10).flat_map { |lo| Pbt.integer(min: lo, max: 10).map {
 Pbt.integer(min: 0, max: 10).filter(&:even?).generate   # => 4
 ```
 
-Note: for `Pbt.set` and `Pbt.hash`, `min:` and `max:` bound the number of element/pair draws *before* deduplication (so duplicate elements/keys can result in fewer entries than `min:`). Use `Pbt.unique_array` when you need uniqueness with guaranteed minimum size. When writing mutually recursive grammars with `Pbt.lazy`, weight the base case higher than the recursive branch (or prefer `Pbt.recursive`) to prevent unbounded recursion depth.
+Note: for `Pbt.set` and `Pbt.hash`, `min:` and `max:` bound the number of element/pair draws *before* deduplication (so duplicate elements/keys can result in fewer entries than `min:`). Use `Pbt.unique_array` when you need uniqueness with guaranteed minimum size. When writing mutually recursive grammars with `Pbt.lazy`, frequency weights only control branching probabilities and do not enforce a hard depth bound; prefer `Pbt.recursive(base, max_depth: ...)` whenever you need a guaranteed maximum recursion depth.
 
 See [ArbitraryMethods](https://github.com/ohbarye/pbt/blob/main/lib/pbt/arbitrary/arbitrary_methods.rb) module for more details.
 

@@ -5,6 +5,35 @@ module Pbt
     # Generates depth-bounded recursive data structures (JSON, ASTs, trees) with
     # single-step tree-to-leaf shrinking collapse.
     class RecursiveArbitrary < Arbitrary
+      # Thin `Arbitrary` wrapper so custom `_Arbitrary` duck types support `#map`/`#flat_map`/`#filter`
+      # when passed as `child` into `Pbt.recursive`'s block.
+      class DelegatingArbitrary < Arbitrary
+        def initialize(target)
+          @target = target
+        end
+
+        def generate(rng = Random.new)
+          @target.generate(rng)
+        end
+
+        def sample(rng = Random.new)
+          Sample.capture(@target, rng)
+        end
+
+        def contextual?
+          Sample.contextual?(@target)
+        end
+
+        def shrink(current)
+          @target.shrink(current)
+        end
+
+        def cover?(value)
+          Arbitrary.cover_result(@target, value)
+        end
+      end
+      private_constant :DelegatingArbitrary
+
       # Internal branch arbitrary pairing a base (leaf) arbitrary with a recursive level.
       class BranchArbitrary < Arbitrary
         def initialize(base, composite)
@@ -38,10 +67,21 @@ module Pbt
         end
 
         def shrink(current)
-          if Arbitrary.cover_result(@base, current) == true
+          base_cov = Arbitrary.cover_result(@base, current)
+          if base_cov == true
             @base.shrink(current)
           elsif Arbitrary.cover_result(@composite, current) == true
-            @composite.shrink(current)
+            Enumerator.new do |y|
+              if base_cov == false
+                begin
+                  leaf = @base.generate(Random.new(0))
+                  y << leaf if Arbitrary.cover_result(@base, leaf) == true
+                rescue EmptyDomainError, FilterExhaustedError
+                  # Ignore leaf collapse candidate if base domain is transiently unavailable
+                end
+              end
+              @composite.shrink(current).each { |cand| y << cand }
+            end
           else
             [].each
           end
@@ -69,7 +109,7 @@ module Pbt
               end
 
               comp_sample.shrink.each do |child|
-                y << child
+                y << wrap_with_leaf_collapse(child, leaf_seed)
               end
             end
           end
@@ -121,13 +161,14 @@ module Pbt
       private
 
       def build_levels(base, max_depth, extend_block)
-        level = base
+        wrapped_base = base.is_a?(Arbitrary) ? base : DelegatingArbitrary.new(base)
+        level = wrapped_base
         max_depth.times do
           composite = extend_block.call(level)
           unless composite.respond_to?(:generate) && composite.respond_to?(:shrink)
             raise ArgumentError, "recursive block must return an arbitrary responding to generate and shrink, got #{composite.class}"
           end
-          level = BranchArbitrary.new(base, composite)
+          level = BranchArbitrary.new(wrapped_base, composite)
         end
         level
       end

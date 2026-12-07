@@ -274,12 +274,20 @@ module Pbt
         Enumerator.new do |y|
           seen = {bytes => true}
 
-          # Canonical minimal invalid UTF-8 byte sequence of length @min_bytes: [0x00, ..., 0x00, 0x80].
+          # Canonical minimal invalid UTF-8 byte sequences: [0x00, ..., 0x00, 0x80] at `@min_bytes` and at `bytes.size`.
           # Enforce strict shortlex order (shorter, or same length and lexicographically smaller) to guarantee termination.
-          canonical = Array.new(@min_bytes - 1, 0x00) << 0x80
-          if strictly_smaller_bytes?(canonical, bytes) && !seen.key?(canonical)
-            seen[canonical] = true
-            y << canonical.pack("C*").force_encoding(Encoding::UTF_8)
+          canonical_min = Array.new(@min_bytes - 1, 0x00) << 0x80
+          if strictly_smaller_bytes?(canonical_min, bytes) && !seen.key?(canonical_min)
+            seen[canonical_min] = true
+            y << canonical_min.pack("C*").force_encoding(Encoding::UTF_8)
+          end
+
+          if bytes.size > @min_bytes
+            canonical_same_len = Array.new(bytes.size - 1, 0x00) << 0x80
+            if strictly_smaller_bytes?(canonical_same_len, bytes) && !seen.key?(canonical_same_len)
+              seen[canonical_same_len] = true
+              y << canonical_same_len.pack("C*").force_encoding(Encoding::UTF_8)
+            end
           end
 
           bytes_arb.shrink(bytes).each do |cand_bytes|
