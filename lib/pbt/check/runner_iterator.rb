@@ -25,8 +25,10 @@ module Pbt
       # @param no_shrink [Boolean] Whether shrinking was disabled via `no_shrink: true`.
       # @param deadline [Float, nil] Monotonic clock deadline in seconds, or `nil`.
       # @param timeout [Numeric, nil] Configured timeout duration for error messages.
+      # @param max_batch_size [Integer, nil] Optional cap on initial batch size (used for Ractor timeout chunking).
       # @param run_execution [Reporter::RunExecution, nil] Optional existing execution state (e.g. after `examples:`).
       # @param seen_bare_failures [Hash, nil] Optional pre-populated seen bare failure map (e.g. from `path:` replay).
+      # @param initial_failure [Exception, nil] Optional initial failure exception (e.g. from stateful `path:` replay).
       def initialize(
         source_values,
         property,
@@ -40,7 +42,8 @@ module Pbt
         timeout: nil,
         max_batch_size: nil,
         run_execution: nil,
-        seen_bare_failures: nil
+        seen_bare_failures: nil,
+        initial_failure: nil
       )
         @run_execution = run_execution || Reporter::RunExecution.new(verbose)
         @property = property
@@ -58,9 +61,10 @@ module Pbt
         @random_successes = 0
         @random_skips = 0
         @seen_bare_failures = seen_bare_failures ? seen_bare_failures.dup : {}
-        @initial_failure = nil
+        @initial_failure = initial_failure
         @initial_offset = 0
         @shrink_level_offset = 0
+        @shrink_stopped = false
         @next_values = @target_runs ? next_initial_batch(@target_runs) : source_values
         enumerator = Enumerator.new do |y|
           loop do
@@ -119,6 +123,11 @@ module Pbt
       end
 
       # @return [Boolean]
+      def allow_first_initial_case?
+        !shrinking? && @run_execution.num_successes.zero? && @run_execution.num_skips.zero?
+      end
+
+      # @return [Boolean]
       def deadline_exceeded?
         !@deadline.nil? && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline
       end
@@ -132,14 +141,17 @@ module Pbt
 
         if shrinking?
           @run_execution.record_stop_reason(:timeout)
+          @shrink_stopped = true
           @next_values = [].each
           return true
         end
 
+        return false if @target_runs && @random_successes >= @target_runs
         return false if allow_first_case && @run_execution.num_successes.zero? && @run_execution.num_skips.zero?
 
+        run_label = (@run_execution.num_successes > @random_successes) ? "random run(s)" : "run(s)"
         error = TimeoutError.new(
-          "Property timed out after #{@timeout}s (#{@random_successes}/#{@target_runs} run(s) completed)"
+          "Property timed out after #{@timeout}s (#{@random_successes}/#{@target_runs} #{run_label} completed)"
         )
         @run_execution.record_timeout(error)
         @next_values = [].each
@@ -151,23 +163,23 @@ module Pbt
       #
       # @return [Boolean]
       def has_next?
-        return false if @run_execution.too_many_skips? || @run_execution.timed_out?
+        return false if @run_execution.too_many_skips? || @run_execution.timed_out? || @shrink_stopped
 
         if shrinking?
           if shrink_budget_exhausted?
-            if next_values_non_empty?
-              @run_execution.record_stop_reason(@no_shrink ? :no_shrink : :max_shrinks)
-            end
+            @run_execution.record_stop_reason(@no_shrink ? :no_shrink : :max_shrinks)
+            @shrink_stopped = true
             return false
           end
           return false if check_deadline!
+        elsif @target_runs && @random_successes >= @target_runs
+          return false
+        elsif check_deadline!(allow_first_case: true)
+          return false
         end
 
         begin
           @next_values.peek
-          if !shrinking? && check_deadline!(allow_first_case: true)
-            return false
-          end
           true
         rescue StopIteration
           if @target_runs && @initial_failure.nil?
@@ -208,12 +220,7 @@ module Pbt
       def handle_skip
         if shrinking?
           @shrink_attempts += 1
-          if shrink_budget_exhausted?
-            @run_execution.record_stop_reason(:max_shrinks)
-            @next_values = [].each
-            return true
-          end
-          return false
+          return stop_if_shrink_budget_exhausted?
         end
 
         @random_skips += 1
@@ -248,11 +255,13 @@ module Pbt
             if c.exception.primary_error.nil?
               # Do not mask the real counterexample with a cleanup-only failure introduced on a smaller candidate.
               @run_execution.record_stop_reason(:cleanup_error)
+              @shrink_stopped = true
               @next_values = [].each
               return true
             end
             if @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception.primary_error)
               @run_execution.record_stop_reason(:cleanup_error)
+              @shrink_stopped = true
               @next_values = [].each
               return true
             end
@@ -266,7 +275,12 @@ module Pbt
           @shrink_steps += 1 if was_shrinking
 
           if is_cleanup_error
-            @run_execution.record_stop_reason(:no_shrink) if @no_shrink
+            if @no_shrink
+              @run_execution.record_stop_reason(:no_shrink)
+            elsif was_shrinking
+              @run_execution.record_stop_reason(:cleanup_error)
+            end
+            @shrink_stopped = true
             @next_values = [].each
             return true
           end
@@ -274,17 +288,21 @@ module Pbt
           if !@max_shrink_attempts.nil? && @shrink_attempts >= @max_shrink_attempts
             if @no_shrink
               @run_execution.record_stop_reason(:no_shrink)
-            elsif @max_shrink_attempts.zero? || has_shrink_candidates_for?(c)
+            elsif @max_shrink_attempts.zero?
+              @run_execution.record_stop_reason(:max_shrinks) if has_shrink_candidates_for?(c)
+            else
               @run_execution.record_stop_reason(:max_shrinks)
             end
+            @shrink_stopped = true
             @next_values = [].each
             return true
           end
 
           @shrink_level_offset = 0
           @next_values =
-            if @shrink_steps >= @max_shrink_steps
-              @run_execution.record_stop_reason(:max_shrinks)
+            if @max_shrink_attempts.nil? && @shrink_steps >= @max_shrink_steps
+              @run_execution.record_stop_reason(:max_shrinks) if has_shrink_candidates_for?(c)
+              @shrink_stopped = true
               [].each
             elsif @property.respond_to?(:shrink_case)
               @property.shrink_case(c)
@@ -305,13 +323,6 @@ module Pbt
 
       private
 
-      def next_values_non_empty?
-        @next_values.peek
-        true
-      rescue StopIteration
-        false
-      end
-
       def has_shrink_candidates_for?(c)
         enum =
           if @property.respond_to?(:shrink_case)
@@ -331,7 +342,8 @@ module Pbt
       def stop_if_shrink_budget_exhausted?
         return false unless shrink_budget_exhausted?
 
-        @run_execution.record_stop_reason(:max_shrinks) if next_values_non_empty?
+        @run_execution.record_stop_reason(:max_shrinks)
+        @shrink_stopped = true
         @next_values = [].each
         true
       end

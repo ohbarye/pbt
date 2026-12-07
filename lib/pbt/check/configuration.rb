@@ -42,6 +42,16 @@ module Pbt
       unless no_shrink == true || no_shrink == false
         raise Pbt::InvalidConfiguration, "no_shrink must be a Boolean, got #{no_shrink.inspect}"
       end
+
+      verbose = config[:verbose]
+      unless verbose == true || verbose == false
+        raise Pbt::InvalidConfiguration, "verbose must be a Boolean, got #{verbose.inspect}"
+      end
+
+      thread_report = config[:thread_report_on_exception]
+      unless thread_report == true || thread_report == false
+        raise Pbt::InvalidConfiguration, "thread_report_on_exception must be a Boolean, got #{thread_report.inspect}"
+      end
     end
 
     # Configuration for Pbt.

@@ -148,4 +148,49 @@ RSpec.describe "Discarded property detection (#104)" do
     end
     expect(details.failed).to be(false)
   end
+
+  it "does not leak properties created inside an inner Pbt.check predicate into the outer construction scope" do
+    details = Pbt.check(num_runs: 1, seed: 1) do
+      Pbt.check(num_runs: 1, seed: 1) do
+        Pbt.property(Pbt.constant(1)) do |_n|
+          Pbt.property(Pbt.constant(2)) { |_m| nil }.run(2)
+        end
+      end
+      Pbt.property(Pbt.constant(3)) { |_n| nil }
+    end
+    expect(details.failed).to be(false)
+  end
+
+  it "does not mark an outer property consumed when an inner path replay fails before executing it" do
+    expect {
+      Pbt.check(num_runs: 1, seed: 1) do
+        helper = Pbt.property(Pbt.constant(1)) { |_n| nil }
+        begin
+          Pbt.check(seed: 1, path: "0:99") { helper }
+        rescue Pbt::InvalidConfiguration
+          nil
+        end
+        Pbt.property(Pbt.constant(2)) { |_n| nil }
+      end
+    }.to raise_error(Pbt::InvalidConfiguration, /discarded property/)
+  end
+
+  it "accepts SimpleDelegator wrappers around Pbt.property without false positives" do
+    require "delegate"
+    details = Pbt.check(num_runs: 2, seed: 1) do
+      SimpleDelegator.new(Pbt.property(Pbt.constant(1)) { |_n| nil })
+    end
+    expect(details.failed).to be(false)
+  end
+
+  it "validates property-independent runner options before evaluating the property block" do
+    block_called = false
+    expect {
+      Pbt.check(num_runs: 0) do
+        block_called = true
+        Pbt.property(Pbt.constant(1)) { |_n| nil }
+      end
+    }.to raise_error(Pbt::InvalidConfiguration, /num_runs/)
+    expect(block_called).to be(false)
+  end
 end

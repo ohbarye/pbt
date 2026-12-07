@@ -10,6 +10,7 @@ module Pbt
       EMPTY_HOOKS = Hooks.new(before: [].freeze, after: [].freeze, around: [].freeze).freeze
       private_constant :Hooks, :EMPTY_HOOKS
 
+      # @private Original property when derived via `.before`/`.after`/`.around`.
       attr_reader :source_property
 
       # @param arb [Arbitrary]
@@ -52,7 +53,9 @@ module Pbt
       # @return [Property]
       def before(&block)
         raise ArgumentError, "before requires a block" unless block
-        raise ArgumentError, "before block must not accept arguments" if block.arity > 0
+        if block.arity > 0 || block.arity < -1 || block.parameters.any? { |kind, _| kind == :keyreq }
+          raise ArgumentError, "before block must not accept arguments"
+        end
 
         derive_with_hooks(
           Hooks.new(
@@ -71,7 +74,9 @@ module Pbt
       # @return [Property]
       def after(&block)
         raise ArgumentError, "after requires a block" unless block
-        raise ArgumentError, "after block must not accept arguments" if block.arity > 0
+        if block.arity > 0 || block.arity < -1 || block.parameters.any? { |kind, _| kind == :keyreq }
+          raise ArgumentError, "after block must not accept arguments"
+        end
 
         derive_with_hooks(
           Hooks.new(
@@ -93,7 +98,7 @@ module Pbt
 
         min_required = (block.arity < 0) ? (-block.arity - 1) : block.arity
         max_allowed = (block.arity < 0) ? Float::INFINITY : block.arity
-        unless 1.between?(min_required, max_allowed)
+        if !1.between?(min_required, max_allowed) || block.parameters.any? { |kind, _| kind == :keyreq }
           raise ArgumentError, "around block must accept a run argument"
         end
 
@@ -195,8 +200,9 @@ module Pbt
       # @return [Ractor]
       def run_in_ractor(val)
         if hooks?
-          raise Pbt::InvalidConfiguration,
+          raise hook_config_error(
             "Lifecycle hooks (before/after/around) do not support worker: :ractor. Use worker: :none instead."
+          )
         end
 
         if @splat_args
@@ -233,18 +239,40 @@ module Pbt
         end
       end
 
+      def hook_config_error(message)
+        err = Pbt::InvalidConfiguration.new(message)
+        err.instance_variable_set(:@__pbt_internal_config_error, true)
+        err
+      end
+
       def non_shrinkable_error?(error)
         return false if error.nil?
         return true if FATAL_EXCEPTIONS.any? { |klass| error.is_a?(klass) }
+        return true if error.is_a?(Pbt::InvalidConfiguration) && error.instance_variable_get(:@__pbt_internal_config_error)
 
-        error.is_a?(Pbt::InvalidConfiguration) || (defined?(Pbt::Stateful::ModelError) && error.is_a?(Pbt::Stateful::ModelError))
+        defined?(Pbt::Stateful::ModelError) && error.is_a?(Pbt::Stateful::ModelError)
+      end
+
+      def run_after_hooks(index, errors)
+        return if index < 0
+
+        begin
+          @hooks.after[index].call
+        rescue Exception => e # standard:disable Lint/RescueException
+          if non_shrinkable_error?(e)
+            errors[:non_shrinkable] ||= e
+          else
+            errors[:cleanup] ||= e
+          end
+        ensure
+          run_after_hooks(index - 1, errors)
+        end
       end
 
       def run_before_and_after(val)
         body_error = nil
         non_local_exit = true
-        cleanup_error = nil
-        cleanup_non_shrinkable = nil
+        errors = {non_shrinkable: nil, cleanup: nil}
 
         begin
           @hooks.before.each(&:call)
@@ -254,24 +282,18 @@ module Pbt
           non_local_exit = false
           body_error = e
         ensure
-          @hooks.after.reverse_each do |after_hook|
-            after_hook.call
-          rescue Exception => e # standard:disable Lint/RescueException
-            if non_shrinkable_error?(e)
-              cleanup_non_shrinkable ||= e
-            else
-              cleanup_error ||= e
-            end
+          run_after_hooks(@hooks.after.size - 1, errors)
+          if non_local_exit
+            raise errors[:non_shrinkable] if errors[:non_shrinkable]
+            raise build_cleanup_error(nil, errors[:cleanup]) if errors[:cleanup]
           end
         end
 
-        return if non_local_exit && cleanup_non_shrinkable.nil?
-
         raise body_error if non_shrinkable_error?(body_error)
-        raise cleanup_non_shrinkable if cleanup_non_shrinkable
+        raise errors[:non_shrinkable] if errors[:non_shrinkable]
 
-        if cleanup_error
-          raise build_cleanup_error(body_error, cleanup_error)
+        if errors[:cleanup]
+          raise build_cleanup_error(body_error, errors[:cleanup])
         elsif body_error
           raise body_error
         end
@@ -281,11 +303,20 @@ module Pbt
         call_count = 0
         completed = false
         body_error = nil
+        owner_fiber = Fiber.current
+        active = true
 
         run = lambda do
+          unless active
+            raise hook_config_error("around hook cannot call run after returning")
+          end
+          unless Fiber.current.equal?(owner_fiber)
+            raise hook_config_error("around hook must call run synchronously on the same Fiber")
+          end
+
           call_count += 1
           if call_count > 1
-            raise Pbt::InvalidConfiguration, "around hook must call run exactly once (called #{call_count} times)"
+            raise hook_config_error("around hook must call run exactly once (called #{call_count} times)")
           end
 
           begin
@@ -310,23 +341,31 @@ module Pbt
           end
 
           raise build_cleanup_error(body_error, e)
+        ensure
+          active = false
         end
 
         if call_count != 1
-          raise Pbt::InvalidConfiguration, "around hook must call run exactly once (called #{call_count} times)"
+          raise hook_config_error("around hook must call run exactly once (called #{call_count} times)")
         end
 
         raise body_error if body_error
 
         unless completed
-          raise Pbt::InvalidConfiguration, "around hook must let run complete before returning"
+          raise hook_config_error("around hook must let run complete before returning")
         end
       end
 
       def build_cleanup_error(body_error, cleanup_error)
-        primary = (body_error && !body_error.is_a?(PreconditionNotMet)) ? body_error : nil
-        err = Pbt::CleanupError.new(primary_error: primary, cleanup_error: cleanup_error)
-        source_bt = primary ? primary.backtrace : cleanup_error.backtrace
+        if body_error.is_a?(Pbt::CleanupError)
+          primary = body_error.primary_error
+          first_cleanup = body_error.cleanup_error || cleanup_error
+        else
+          primary = (body_error && !body_error.is_a?(PreconditionNotMet)) ? body_error : nil
+          first_cleanup = cleanup_error
+        end
+        err = Pbt::CleanupError.new(primary_error: primary, cleanup_error: first_cleanup)
+        source_bt = primary ? primary.backtrace : first_cleanup.backtrace
         err.set_backtrace(source_bt) if source_bt
         err
       end
