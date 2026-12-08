@@ -21,6 +21,8 @@ module Pbt
         @path_to_failure = []
         @failure = nil
         @too_many_skips_error = nil
+        @timeout_error = nil
+        @stop_reason = nil
         @failures = []
         @num_successes = 0
         @num_skips = 0
@@ -70,6 +72,24 @@ module Pbt
       # @return [void]
       def record_too_many_skips(error)
         @too_many_skips_error = error
+        @stop_reason = :max_skips
+      end
+
+      # Record a failure caused by exceeding `timeout` before finding a counterexample.
+      #
+      # @param error [Pbt::TimeoutError]
+      # @return [void]
+      def record_timeout(error)
+        @timeout_error = error
+        @stop_reason = :timeout
+      end
+
+      # Record why shrinking stopped early (e.g. `:timeout`, `:max_shrinks`, `:no_shrink`).
+      #
+      # @param reason [Symbol]
+      # @return [void]
+      def record_stop_reason(reason)
+        @stop_reason ||= reason
       end
 
       # @return [Boolean]
@@ -77,11 +97,16 @@ module Pbt
         !@too_many_skips_error.nil?
       end
 
+      # @return [Boolean]
+      def timed_out?
+        !@timeout_error.nil?
+      end
+
       # Whether the test was successful.
       #
       # @return [Boolean]
       def success?
-        !@failure && !@too_many_skips_error
+        !@failure && !@too_many_skips_error && !@timeout_error
       end
 
       # Convert execution to run details.
@@ -103,7 +128,8 @@ module Pbt
             failures: @failures,
             verbose: @verbose,
             execution_summary: @root_execution_trees,
-            run_configuration: config
+            run_configuration: config,
+            stop_reason: @stop_reason
           )
         elsif @too_many_skips_error
           RunDetails.new(
@@ -119,7 +145,25 @@ module Pbt
             failures: @failures,
             verbose: @verbose,
             execution_summary: @root_execution_trees,
-            run_configuration: config
+            run_configuration: config,
+            stop_reason: @stop_reason
+          )
+        elsif @timeout_error
+          RunDetails.new(
+            failed: true,
+            num_runs: @num_successes,
+            num_skips: @num_skips,
+            num_shrinks: 0,
+            seed: config[:seed],
+            counterexample: nil,
+            counterexample_path: nil,
+            error_message: @timeout_error.message,
+            error_instance: @timeout_error,
+            failures: @failures,
+            verbose: @verbose,
+            execution_summary: @root_execution_trees,
+            run_configuration: config,
+            stop_reason: @stop_reason
           )
         else
           RunDetails.new(
@@ -135,7 +179,8 @@ module Pbt
             failures: @failures,
             verbose: @verbose,
             execution_summary: @root_execution_trees,
-            run_configuration: config
+            run_configuration: config,
+            stop_reason: @stop_reason
           )
         end
       end
