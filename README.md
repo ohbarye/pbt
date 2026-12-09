@@ -102,7 +102,7 @@ Discarded cases do not count toward `num_runs` and are skipped during shrinking.
 
 `Pbt` intentionally uses explicit runner/property composition (`Pbt.assert` / `Pbt.check` wrapping `Pbt.property` or `Pbt.stateful`):
 
-1. Runner options (`seed`, `num_runs`, `verbose`, `worker`, `max_skips`, `max_shrinks`, `timeout`, `no_shrink`) stay separated from generated inputs.
+1. Runner options (`seed`, `num_runs`, `verbose`, `worker`, `max_skips`, `max_shrinks`, `timeout`, `no_shrink`, `examples`, `path`) stay separated from generated inputs.
 2. Predicates fail by **raising** (including RSpec `expect(...)` and Minitest assertions under default `worker: :none`). Returning `false` alone does not fail a property.
 3. Argument passing rules:
    - Single arbitrary: passed directly (`Pbt.property(Pbt.integer) { |n| ... }`)
@@ -296,18 +296,31 @@ Pbt::PropertyFailure:
   counterexample: [0, -1]
   Shrunk 40 time(s)
   Got RuntimeError: Sort algorithm is wrong.
+  path: "22:0:1:0"
   # and backtraces
 ```
 
-You can reproduce the failure by passing the seed to `Pbt.assert`.
+You can reproduce the failure by passing the `seed:` (and optionally `path:` to jump directly to the minimized counterexample without re-running shrinking) to `Pbt.assert`:
 
 ```ruby
-Pbt.assert(seed: 43738985293126714007411539287084402325) do
-  Pbt.property(Pbt.array(Pbt.integer)) do |number|
+Pbt.assert(seed: 43738985293126714007411539287084402325, path: "22:0:1:0") do
+  Pbt.property(Pbt.array(Pbt.integer)) do |numbers|
     # your test
   end
 end
 ```
+
+`path:` ignores `num_runs:` and `max_skips:`. Pass `no_shrink: true` alongside `path:` to run only that exact target case for stateless properties. Once a bug is fixed, pin the regression input with `examples:` so it always runs before random generation without disturbing the RNG stream (if `Pbt.assume` skips a pinned example, it is recorded in `num_skips` without failing the run):
+
+```ruby
+Pbt.assert(examples: [[0, -1], []]) do
+  Pbt.property(Pbt.array(Pbt.integer)) do |numbers|
+    # your test
+  end
+end
+```
+
+For `Pbt.stateful`, `path:` replay executes intermediate runs along the path to reconstruct shrink candidates (even with `no_shrink: true`). Prefer `property.replay(details.counterexample)` or passing `[details.counterexample]` in `examples:` to re-verify a minimized `Pbt::Stateful::Run` directly.
 
 ### Verbose mode
 

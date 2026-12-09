@@ -19,16 +19,26 @@ module Pbt
       def initialize(verbose)
         @verbose = verbose
         @path_to_failure = []
+        @path_prefix = nil
         @failure = nil
         @too_many_skips_error = nil
         @timeout_error = nil
         @stop_reason = nil
+        @example_failure = false
         @failures = []
         @num_successes = 0
         @num_skips = 0
         @num_runs_on_failure = nil
         @root_execution_trees = []
         @current_level_execution_trees = @root_execution_trees
+      end
+
+      # Seed an initial path prefix when replaying a `path:` directly.
+      #
+      # @param prefix [Array<Integer>]
+      # @return [void]
+      def seed_path_prefix(prefix)
+        @path_prefix = prefix.dup.freeze
       end
 
       # Record a failure in the run.
@@ -40,10 +50,30 @@ module Pbt
           current_tree = append_execution_tree_node(:failure, c.val)
           @current_level_execution_trees = current_tree.children
         end
-        @path_to_failure << c.index
+        if @path_prefix && @path_to_failure.empty?
+          @path_to_failure.concat(@path_prefix)
+        else
+          @path_to_failure << c.index
+        end
         @failures << c
 
         # value and failure can be updated through shrinking
+        @value = c.val
+        @failure = c.exception
+      end
+
+      # Record a failure from a pinned `examples:` entry (no shrinking, nil path).
+      #
+      # @param c [Pbt::Check::Case]
+      # @return [void]
+      def record_example_failure(c)
+        @num_runs_on_failure ||= @num_successes + 1
+        if @verbose
+          current_tree = append_execution_tree_node(:failure, c.val)
+          @current_level_execution_trees = current_tree.children
+        end
+        @example_failure = true
+        @failures << c
         @value = c.val
         @failure = c.exception
       end
@@ -166,14 +196,16 @@ module Pbt
             stop_reason: @stop_reason
           )
         else
+          num_shrinks = @example_failure ? 0 : (@failures.size - 1)
+          counterexample_path = (@example_failure || @path_to_failure.empty?) ? nil : @path_to_failure.join(":")
           RunDetails.new(
             failed: true,
             num_runs: @num_runs_on_failure,
             num_skips: @num_skips,
-            num_shrinks: @path_to_failure.size - 1,
+            num_shrinks: num_shrinks,
             seed: config[:seed],
             counterexample: @value,
-            counterexample_path: @path_to_failure.join(":"),
+            counterexample_path: counterexample_path,
             error_message: @failure.message,
             error_instance: @failure,
             failures: @failures,

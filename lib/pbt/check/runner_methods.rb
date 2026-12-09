@@ -10,14 +10,16 @@ module Pbt
     # Exceptions that must never be treated as property failures or swallowed during shrinking.
     FATAL_EXCEPTIONS = [SystemExit, SignalException, NoMemoryError].freeze
 
-    # Module to be
+    # Module to be extended into Pbt
     module RunnerMethods
       include Check::Tosser
 
       private :toss
 
+      RUNNER_ONLY_OPTIONS = [:examples, :path].freeze
+      PATH_PATTERN = /\A\d+(?::\d+)*\z/
       RACTOR_TIMEOUT_CHUNK_SIZE = 8
-      private_constant :RACTOR_TIMEOUT_CHUNK_SIZE
+      private_constant :RUNNER_ONLY_OPTIONS, :PATH_PATTERN, :RACTOR_TIMEOUT_CHUNK_SIZE
 
       # Run a property based test and report its result.
       #
@@ -45,9 +47,67 @@ module Pbt
 
         validate_option_keys!(options)
         property = property.call
-        config = Pbt.configuration.to_h.merge(options.to_h)
+
+        config = Pbt.configuration.to_h.merge(options.slice(*Configuration.members))
         Check.validate_config!(config)
 
+        examples = options[:examples]
+        path = options[:path]
+        validate_examples_and_path!(property, examples: examples, path: path, options: options)
+
+        resolve_worker_compatibility!(property, config, options)
+
+        deadline = config[:timeout] ? (Process.clock_gettime(Process::CLOCK_MONOTONIC) + config[:timeout]) : nil
+
+        setup_for_ractor(config, property) do
+          if path
+            run_with_path(property, path, config, deadline).to_run_details(config)
+          else
+            run_standard(property, examples, config, deadline).to_run_details(config)
+          end
+        end
+      end
+
+      private
+
+      def validate_option_keys!(options)
+        allowed = Configuration.members + RUNNER_ONLY_OPTIONS
+        unknown = options.keys - allowed
+        return if unknown.empty?
+
+        raise Pbt::InvalidConfiguration, "unknown option(s): #{unknown.map(&:inspect).join(", ")}"
+      end
+
+      def validate_examples_and_path!(property, examples:, path:, options:)
+        if !examples.nil? && !path.nil?
+          raise Pbt::InvalidConfiguration, "examples and path cannot be used together"
+        end
+
+        unless examples.nil?
+          unless examples.is_a?(Array)
+            raise Pbt::InvalidConfiguration, "examples must be an Array or nil, got #{examples.class}"
+          end
+
+          if property.respond_to?(:validate_example!)
+            examples.each_with_index do |example, index|
+              property.validate_example!(example, index: index)
+            end
+          end
+        end
+
+        unless path.nil?
+          unless path.is_a?(String) && PATH_PATTERN.match?(path)
+            raise Pbt::InvalidConfiguration,
+              "path must be a colon-separated string of non-negative integers (e.g. \"0:1:2\"), got #{path.inspect}"
+          end
+
+          unless options.key?(:seed)
+            raise Pbt::InvalidConfiguration, "path replay requires an explicit seed: option in the same call"
+          end
+        end
+      end
+
+      def resolve_worker_compatibility!(property, config, options)
         if property.respond_to?(:stateful?) && property.stateful?
           if options.key?(:worker) && config[:worker] == :ractor
             raise Pbt::InvalidConfiguration, "Pbt.stateful does not support worker: :ractor. Use worker: :none instead."
@@ -55,22 +115,6 @@ module Pbt
 
           config[:worker] = :none unless options.key?(:worker)
         end
-
-        deadline = config[:timeout] ? (Process.clock_gettime(Process::CLOCK_MONOTONIC) + config[:timeout]) : nil
-        initial_values = toss(property, config[:seed])
-
-        setup_for_ractor(config, property) do
-          run_it(property, initial_values, config, deadline: deadline).to_run_details(config)
-        end
-      end
-
-      private
-
-      def validate_option_keys!(options)
-        unknown = options.keys - Configuration.members
-        return if unknown.empty?
-
-        raise Pbt::InvalidConfiguration, "unknown option(s): #{unknown.map(&:inspect).join(", ")}"
       end
 
       def effective_max_shrink_attempts(config)
@@ -98,13 +142,225 @@ module Pbt
         end
       end
 
+      def run_standard(property, examples, config, deadline)
+        run_execution = Reporter::RunExecution.new(config[:verbose])
+
+        if examples && !examples.empty?
+          stopped = run_examples(property, examples, config, run_execution, deadline)
+          return run_execution if stopped
+        end
+
+        initial_values = toss(property, config[:seed])
+        run_it(property, initial_values, config, deadline: deadline, run_execution: run_execution)
+      end
+
+      def run_examples(property, examples, config, run_execution, deadline)
+        examples.each_with_index do |example, index|
+          if deadline && index > 0 && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            error = TimeoutError.new(
+              "Property timed out after #{config[:timeout]}s during examples (#{index}/#{examples.size} completed)"
+            )
+            run_execution.record_timeout(error)
+            return true
+          end
+
+          c = Case.new(val: example, index: index)
+          status = execute_single_case(property, c, config)
+          case status
+          when :success
+            run_execution.record_success(c)
+          when :skip
+            run_execution.record_skip
+          when :failure
+            run_execution.record_example_failure(c)
+            return true
+          end
+        end
+        false
+      end
+
+      def run_with_path(property, path, config, deadline)
+        segments = path.split(":").map(&:to_i)
+        run_execution = Reporter::RunExecution.new(config[:verbose])
+        run_execution.seed_path_prefix(segments)
+
+        stream = toss(property, config[:seed])
+        initial_index = segments[0]
+        raw_value = nil
+        (initial_index + 1).times do |i|
+          if deadline && i > 0 && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            run_execution.record_timeout(
+              TimeoutError.new("Property timed out after #{config[:timeout]}s while replaying path #{path.inspect}")
+            )
+            return run_execution
+          end
+          raw_value = stream.next
+        end
+        current_case = build_case(raw_value, initial_index)
+        seen_bare = {}
+        initial_stateful_failure = nil
+
+        segments[1..].each_with_index do |target_idx, depth|
+          if deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            run_execution.record_timeout(
+              TimeoutError.new("Property timed out after #{config[:timeout]}s while replaying path #{path.inspect}")
+            )
+            return run_execution
+          end
+
+          if property.respond_to?(:shrink_case)
+            status = execute_single_case(property, current_case, config)
+            unless status == :failure
+              raise Pbt::InvalidConfiguration,
+                "path #{path.inspect} could not be replayed past depth #{depth} because the intermediate " \
+                "stateful run no longer fails (use property.replay(counterexample) to re-verify a minimized Run directly)"
+            end
+
+            if current_case.exception.is_a?(Pbt::Stateful::StepFailure) && current_case.exception.teardown_error
+              run_execution.seed_path_prefix(segments[0..depth])
+              run_execution.record_failure(current_case)
+              return run_execution
+            end
+
+            if depth.zero?
+              initial_stateful_failure = current_case.exception
+            elsif initial_stateful_failure && property.respond_to?(:same_failure?) &&
+                !property.same_failure?(initial_stateful_failure, current_case.exception)
+              raise Pbt::InvalidConfiguration,
+                "path #{path.inspect} could not be replayed past depth #{depth} because the intermediate " \
+                "stateful run failed with a different failure signature (use property.replay(counterexample) to re-verify a minimized Run directly)"
+            end
+
+            next_enum = property.shrink_case(current_case)
+          elsif current_case.sample
+            next_enum = current_case.sample.shrink
+          else
+            begin
+              seen_bare[current_case.val] = true
+            rescue
+              nil
+            end
+            next_enum = filter_seen_bare(property.shrink(current_case.val), seen_bare)
+          end
+
+          raw_candidate = advance_enumerator_to_index!(next_enum, target_idx, path: path, depth: depth + 1, deadline: deadline)
+          if raw_candidate.equal?(PATH_TIMEOUT_SENTINEL)
+            run_execution.record_timeout(
+              TimeoutError.new("Property timed out after #{config[:timeout]}s while replaying path #{path.inspect}")
+            )
+            return run_execution
+          end
+          current_case = build_case(raw_candidate, target_idx)
+        end
+
+        if deadline && (segments.size > 1 || initial_index > 0) && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          run_execution.record_timeout(
+            TimeoutError.new("Property timed out after #{config[:timeout]}s while replaying path #{path.inspect}")
+          )
+          return run_execution
+        end
+
+        status = execute_single_case(property, current_case, config)
+        if status == :skip
+          raise Pbt::InvalidConfiguration,
+            "replayed path #{path.inspect} was skipped by Pbt.assume and did not execute"
+        end
+        if status == :success
+          run_execution.record_success(current_case)
+          return run_execution
+        end
+
+        if initial_stateful_failure && property.respond_to?(:same_failure?) &&
+            !(current_case.exception.is_a?(Pbt::Stateful::StepFailure) && current_case.exception.teardown_error) &&
+            !property.same_failure?(initial_stateful_failure, current_case.exception)
+          raise Pbt::InvalidConfiguration,
+            "path #{path.inspect} could not be replayed because the target stateful run failed with a different " \
+            "failure signature than the initial run (use property.replay(counterexample) to re-verify a minimized Run directly)"
+        end
+
+        max_shrink_attempts = effective_max_shrink_attempts(config)
+        runner = Check::RunnerIterator.new(
+          [].each,
+          property,
+          config[:verbose],
+          max_shrink_attempts: max_shrink_attempts,
+          no_shrink: config[:no_shrink],
+          deadline: deadline,
+          timeout: config[:timeout],
+          run_execution: run_execution,
+          seen_bare_failures: seen_bare,
+          initial_failure: initial_stateful_failure
+        )
+        runner.handle_result(current_case)
+        run_iterator_loop(property, runner, config)
+        runner.run_execution
+      end
+
+      PATH_TIMEOUT_SENTINEL = Object.new.freeze
+      private_constant :PATH_TIMEOUT_SENTINEL
+
+      def advance_enumerator_to_index!(enum, target_idx, path:, depth:, deadline: nil)
+        count = 0
+        raw = nil
+        (target_idx + 1).times do |i|
+          if deadline && i > 0 && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            return PATH_TIMEOUT_SENTINEL
+          end
+          raw = enum.next
+          count += 1
+        end
+        raw
+      rescue StopIteration
+        raise Pbt::InvalidConfiguration,
+          "path #{path.inspect} out of range at depth #{depth}: index #{target_idx} (#{count} candidate(s) available)"
+      end
+
+      def filter_seen_bare(enum, seen_bare)
+        Enumerator.new do |y|
+          enum.each do |candidate|
+            seen = begin
+              seen_bare.key?(candidate)
+            rescue
+              false
+            end
+            next if seen
+
+            y << candidate
+          end
+        end
+      end
+
+      def execute_single_case(property, c, config)
+        case config[:worker]
+        in :none
+          run_val = (property.respond_to?(:stateful?) && property.stateful?) ? c.val : detach_for_predicate(c.val)
+          property.run(run_val)
+          :success
+        in :ractor
+          ractor = property.run_in_ractor(c.val)
+          wait_ractor_result(ractor)
+          :success
+        end
+      rescue PreconditionNotMet
+        :skip
+      rescue *FATAL_EXCEPTIONS
+        raise
+      rescue Exception => e # standard:disable Lint/RescueException
+        cause = (config[:worker] == :ractor) ? unwrap_ractor_exception(e) : e
+        return :skip if cause.is_a?(PreconditionNotMet)
+        raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
+
+        c.exception = cause
+        :failure
+      end
+
       # Run the property test for each value.
       #
       # @param property [Property] Property to test.
       # @param source_values [Enumerator] Infinite enumerator of values to test.
       # @param config [Hash] Configuration parameters.
       # @return [RunExecution] Result of the test.
-      def run_it(property, source_values, config, deadline: nil)
+      def run_it(property, source_values, config, deadline: nil, run_execution: nil)
         max_skips = config[:max_skips].nil? ? config[:num_runs] * 10 : config[:max_skips]
         max_batch_size = (config[:worker] == :ractor && deadline) ? RACTOR_TIMEOUT_CHUNK_SIZE : nil
         runner = Check::RunnerIterator.new(
@@ -117,7 +373,8 @@ module Pbt
           no_shrink: config[:no_shrink],
           deadline: deadline,
           timeout: config[:timeout],
-          max_batch_size: max_batch_size
+          max_batch_size: max_batch_size,
+          run_execution: run_execution
         )
         run_iterator_loop(property, runner, config)
         runner.run_execution
@@ -153,8 +410,9 @@ module Pbt
           c = build_case(val, runner.case_index(local_index))
           local_index += 1
           skipped = false
+          run_val = (property.respond_to?(:stateful?) && property.stateful?) ? c.val : detach_for_predicate(c.val)
           begin
-            property.run(c.val)
+            property.run(run_val)
           rescue PreconditionNotMet
             skipped = true
           rescue *FATAL_EXCEPTIONS
@@ -257,6 +515,115 @@ module Pbt
           Case.new(val: value.value, sample: value, index: index)
         else
           Case.new(val: value, index: index)
+        end
+      end
+
+      STRUCT_MEMBERS_METHOD = ::Struct.instance_method(:members)
+      STRUCT_AREF_METHOD = ::Struct.instance_method(:[])
+      STRUCT_ASET_METHOD = ::Struct.instance_method(:[]=)
+      private_constant :STRUCT_MEMBERS_METHOD, :STRUCT_AREF_METHOD, :STRUCT_ASET_METHOD
+
+      # Detach standard mutable containers before passing a generated input to a sequential predicate
+      # so in-place mutations inside the predicate cannot corrupt shrinking, counterexample reporting,
+      # or `path:` direct replay.
+      def detach_for_predicate(val, cache = nil)
+        case val
+        when String
+          val.frozen? ? val : val.dup
+        when Array
+          return val if val.frozen? && val.empty?
+
+          cache ||= {}.compare_by_identity
+          return cache[val] if cache.key?(val)
+
+          if val.frozen?
+            changed = false
+            mapped = val.map do |el|
+              detached = detach_for_predicate(el, cache)
+              changed ||= !detached.equal?(el)
+              detached
+            end
+            unless changed
+              cache[val] = val
+              return val
+            end
+
+            mapped.freeze
+            return cache[val] = mapped
+          end
+
+          copy = val.dup
+          copy.clear
+          cache[val] = copy
+          val.each { |el| copy << detach_for_predicate(el, cache) }
+          copy
+        when Hash
+          return val if val.frozen? && val.empty?
+
+          cache ||= {}.compare_by_identity
+          return cache[val] if cache.key?(val)
+
+          copy = val.dup
+          copy.clear
+          cache[val] = copy
+          changed = !val.frozen?
+          val.each do |k, v|
+            dk = detach_for_predicate(k, cache)
+            dv = detach_for_predicate(v, cache)
+            changed ||= !dk.equal?(k) || !dv.equal?(v)
+            copy[dk] = dv
+          end
+          unless changed
+            cache[val] = val
+            return val
+          end
+
+          copy.freeze if val.frozen?
+          copy
+        when Set
+          return val if val.frozen? && val.empty?
+
+          cache ||= {}.compare_by_identity
+          return cache[val] if cache.key?(val)
+
+          copy = val.dup
+          copy.clear
+          cache[val] = copy
+          changed = !val.frozen?
+          val.each do |el|
+            de = detach_for_predicate(el, cache)
+            changed ||= !de.equal?(el)
+            copy << de
+          end
+          unless changed
+            cache[val] = val
+            return val
+          end
+
+          copy.freeze if val.frozen?
+          copy
+        when Struct
+          cache ||= {}.compare_by_identity
+          return cache[val] if cache.key?(val)
+
+          copy = val.dup
+          cache[val] = copy
+          changed = !val.frozen?
+          STRUCT_MEMBERS_METHOD.bind_call(val).each do |member|
+            orig = STRUCT_AREF_METHOD.bind_call(val, member)
+            detached = detach_for_predicate(orig, cache)
+            changed ||= !detached.equal?(orig)
+            STRUCT_ASET_METHOD.bind_call(copy, member, detached)
+          end
+          unless changed
+            cache[val] = val
+            return val
+          end
+
+          copy.freeze if val.frozen?
+          copy
+        else
+          val
         end
       end
 
