@@ -70,6 +70,14 @@ module Pbt
 
     # Helpers for resolving symbolic Refs, traversing containers, and deep-freezing model states.
     module Resolver
+      STRUCT_MEMBERS_METHOD = ::Struct.instance_method(:members)
+      STRUCT_AREF_METHOD = ::Struct.instance_method(:[])
+      STRUCT_ASET_METHOD = ::Struct.instance_method(:[]=)
+      DATA_TO_H_METHOD = ::Data.instance_method(:to_h)
+      DATA_WITH_METHOD = ::Data.instance_method(:with)
+      private_constant :STRUCT_MEMBERS_METHOD, :STRUCT_AREF_METHOD, :STRUCT_ASET_METHOD,
+        :DATA_TO_H_METHOD, :DATA_WITH_METHOD
+
       module_function
 
       # Return whether `obj` is a Pbt arbitrary (explicitly avoiding false positives like `Array#sample`).
@@ -85,35 +93,73 @@ module Pbt
       # @param obj [Object]
       # @param cache [Hash]
       # @return [Object]
-      def deep_dup(obj, cache = {}.compare_by_identity)
+      def deep_dup(obj, cache = {}.compare_by_identity, pending_data = {}.compare_by_identity)
         return cache[obj] if cache.key?(obj)
 
         case obj
         when String
           obj.dup
+        when Pbt::Arbitrary::SeededRandom
+          cache[obj] = Pbt::Arbitrary::SeededRandom.new(obj.seed)
+        when ::Random
+          cache[obj] = obj.dup
         when Array
           res = []
           cache[obj] = res
-          obj.each { |elem| res << deep_dup(elem, cache) }
+          obj.each_with_index do |elem, idx|
+            dup_el = deep_dup(elem, cache, pending_data)
+            res << dup_el
+            pending_data[dup_el]&.push(->(resolved) { res[idx] = resolved })
+          end
           res
         when Hash
-          res = {}
+          res = obj.dup
+          res.clear
           cache[obj] = res
-          obj.each { |k, v| res[deep_dup(k, cache)] = deep_dup(v, cache) }
+          obj.each do |k, v|
+            dk = deep_dup(k, cache, pending_data)
+            dv = deep_dup(v, cache, pending_data)
+            res[dk] = dv
+            pending_data[dk]&.push(->(resolved) {
+              val = res.delete(dk)
+              res[resolved] = val
+            })
+            pending_data[dv]&.push(->(resolved) { res[dk] = resolved })
+          end
           res
         when Set
-          res = Set.new
+          res = obj.dup
+          res.clear
           cache[obj] = res
-          obj.each { |elem| res << deep_dup(elem, cache) }
+          obj.each do |elem|
+            de = deep_dup(elem, cache, pending_data)
+            res << de
+            pending_data[de]&.push(->(resolved) {
+              res.delete(de)
+              res << resolved
+            })
+          end
           res
         when Struct
           res = obj.dup
           cache[obj] = res
-          obj.members.each { |member| res[member] = deep_dup(obj[member], cache) }
+          STRUCT_MEMBERS_METHOD.bind_call(obj).each do |member|
+            dv = deep_dup(STRUCT_AREF_METHOD.bind_call(obj, member), cache, pending_data)
+            STRUCT_ASET_METHOD.bind_call(res, member, dv)
+            pending_data[dv]&.push(->(resolved) { STRUCT_ASET_METHOD.bind_call(res, member, resolved) })
+          end
           res
         when Data
-          members = obj.to_h
-          members.empty? ? obj : obj.with(**members.transform_values { |v| deep_dup(v, cache) })
+          sentinel = Object.new
+          cache[obj] = sentinel
+          callbacks = []
+          pending_data[sentinel] = callbacks
+          members = DATA_TO_H_METHOD.bind_call(obj)
+          resolved = members.empty? ? obj : DATA_WITH_METHOD.bind_call(obj, **members.transform_values { |v| deep_dup(v, cache, pending_data) })
+          cache[obj] = resolved
+          pending_data.delete(sentinel)
+          callbacks.each { |cb| cb.call(resolved) }
+          resolved
         else
           obj
         end
@@ -129,7 +175,7 @@ module Pbt
       # @param detach [Boolean]
       # @param cache [Hash]
       # @return [Object]
-      def resolve(obj, env, detach: false, cache: {}.compare_by_identity)
+      def resolve(obj, env, detach: false, cache: {}.compare_by_identity, pending_data: {}.compare_by_identity)
         return cache[obj] if cache.key?(obj)
 
         case obj
@@ -137,31 +183,67 @@ module Pbt
           env.fetch(obj.step_id)
         when String
           detach ? obj.dup : obj
+        when Pbt::Arbitrary::SeededRandom
+          detach ? (cache[obj] = Pbt::Arbitrary::SeededRandom.new(obj.seed)) : obj
+        when ::Random
+          detach ? (cache[obj] = obj.dup) : obj
         when Array
           res = []
           cache[obj] = res
-          obj.each { |elem| res << resolve(elem, env, detach: detach, cache: cache) }
+          obj.each_with_index do |elem, idx|
+            re = resolve(elem, env, detach: detach, cache: cache, pending_data: pending_data)
+            res << re
+            pending_data[re]&.push(->(resolved) { res[idx] = resolved })
+          end
           res
         when Hash
-          res = {}
+          res = obj.dup
+          res.clear
           cache[obj] = res
           obj.each do |k, v|
-            res[resolve(k, env, detach: detach, cache: cache)] = resolve(v, env, detach: detach, cache: cache)
+            rk = resolve(k, env, detach: detach, cache: cache, pending_data: pending_data)
+            rv = resolve(v, env, detach: detach, cache: cache, pending_data: pending_data)
+            res[rk] = rv
+            pending_data[rk]&.push(->(resolved) {
+              val = res.delete(rk)
+              res[resolved] = val
+            })
+            pending_data[rv]&.push(->(resolved) { res[rk] = resolved })
           end
           res
         when Set
-          res = Set.new
+          res = obj.dup
+          res.clear
           cache[obj] = res
-          obj.each { |elem| res << resolve(elem, env, detach: detach, cache: cache) }
+          obj.each do |elem|
+            re = resolve(elem, env, detach: detach, cache: cache, pending_data: pending_data)
+            res << re
+            pending_data[re]&.push(->(resolved) {
+              res.delete(re)
+              res << resolved
+            })
+          end
           res
         when Struct
           copy = obj.dup
           cache[obj] = copy
-          obj.members.each { |member| copy[member] = resolve(obj[member], env, detach: detach, cache: cache) }
-          (!detach && obj.frozen?) ? copy.freeze : copy
+          STRUCT_MEMBERS_METHOD.bind_call(obj).each do |member|
+            rv = resolve(STRUCT_AREF_METHOD.bind_call(obj, member), env, detach: detach, cache: cache, pending_data: pending_data)
+            STRUCT_ASET_METHOD.bind_call(copy, member, rv)
+            pending_data[rv]&.push(->(resolved) { STRUCT_ASET_METHOD.bind_call(copy, member, resolved) })
+          end
+          (!detach && obj.frozen? && pending_data.empty?) ? copy.freeze : copy
         when Data
-          members = obj.to_h
-          members.empty? ? obj : obj.with(**members.transform_values { |v| resolve(v, env, detach: detach, cache: cache) })
+          sentinel = Object.new
+          cache[obj] = sentinel
+          callbacks = []
+          pending_data[sentinel] = callbacks
+          members = DATA_TO_H_METHOD.bind_call(obj)
+          resolved = members.empty? ? obj : DATA_WITH_METHOD.bind_call(obj, **members.transform_values { |v| resolve(v, env, detach: detach, cache: cache, pending_data: pending_data) })
+          cache[obj] = resolved
+          pending_data.delete(sentinel)
+          callbacks.each { |cb| cb.call(resolved) }
+          resolved
         else
           obj
         end

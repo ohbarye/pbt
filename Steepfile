@@ -7,6 +7,7 @@ target :typecheck do
   check "test/steep_typecheck.rb"
 
   library "date"
+  library "bigdecimal"
   library "set" if RBS::Repository.default.lookup("set", nil)
 
   configure_code_diagnostics(D::Ruby.default)

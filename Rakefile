@@ -10,7 +10,7 @@ require "standard/rake"
 desc "Validate RBS type signatures"
 task :rbs do
   require "rbs"
-  args = ["-I", "sig", "-r", "date"]
+  args = ["-I", "sig", "-r", "date", "-r", "bigdecimal"]
   args += ["-r", "set"] if RBS::Repository.default.lookup("set", nil)
   args << "validate"
   sh "bundle", "exec", "rbs", *args

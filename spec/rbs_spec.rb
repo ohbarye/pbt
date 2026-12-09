@@ -8,6 +8,7 @@ RSpec.describe "RBS signatures in sig/" do
     loader = RBS::EnvironmentLoader.new
     loader.add(path: Pathname(File.expand_path("../sig", __dir__)))
     loader.add(library: "date")
+    loader.add(library: "bigdecimal")
     loader.add(library: "set") if RBS::Repository.default.lookup("set", nil)
     RBS::Environment.from_loader(loader).resolve_type_names
   end
