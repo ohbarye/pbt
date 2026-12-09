@@ -250,7 +250,22 @@ module Pbt
         @shrink_attempts += 1 if was_shrinking
 
         if c.exception
-          if was_shrinking && @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception)
+          is_cleanup_error = c.exception.is_a?(Pbt::CleanupError)
+          if was_shrinking && is_cleanup_error
+            if c.exception.primary_error.nil?
+              # Do not mask the real counterexample with a cleanup-only failure introduced on a smaller candidate.
+              @run_execution.record_stop_reason(:cleanup_error)
+              @shrink_stopped = true
+              @next_values = [].each
+              return true
+            end
+            if @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception.primary_error)
+              @run_execution.record_stop_reason(:cleanup_error)
+              @shrink_stopped = true
+              @next_values = [].each
+              return true
+            end
+          elsif was_shrinking && @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception)
             return stop_if_shrink_budget_exhausted?
           end
 
@@ -258,6 +273,17 @@ module Pbt
           @initial_failure ||= c.exception
           @run_execution.record_failure(c)
           @shrink_steps += 1 if was_shrinking
+
+          if is_cleanup_error
+            if @no_shrink
+              @run_execution.record_stop_reason(:no_shrink)
+            elsif was_shrinking
+              @run_execution.record_stop_reason(:cleanup_error)
+            end
+            @shrink_stopped = true
+            @next_values = [].each
+            return true
+          end
 
           if !@max_shrink_attempts.nil? && @shrink_attempts >= @max_shrink_attempts
             if @no_shrink

@@ -70,8 +70,13 @@ module Pbt
         ?keyword_args: bool,
         ?splat_args: bool,
         ?positional_arity: Integer?,
-        ?keyword_keys: Array[Symbol]?
+        ?keyword_keys: Array[Symbol]?,
+        ?hooks: untyped
       ) { (*untyped, **untyped) -> untyped } -> void
+      def before: () { () -> untyped } -> Property
+      def after: () { () -> untyped } -> Property
+      def around: () { (^() -> void) -> untyped } -> Property
+      def hooks?: () -> bool
       def generate: (?Random rng) -> untyped
       def generate_for_check: (Random rng) -> untyped
       def validate_example!: (untyped example, index: Integer) -> void

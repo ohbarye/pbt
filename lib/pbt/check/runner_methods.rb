@@ -114,6 +114,13 @@ module Pbt
           end
 
           config[:worker] = :none unless options.key?(:worker)
+        elsif property.respond_to?(:hooks?) && property.hooks?
+          if options.key?(:worker) && config[:worker] == :ractor
+            raise Pbt::InvalidConfiguration,
+              "Lifecycle hooks (before/after/around) do not support worker: :ractor. Use worker: :none instead."
+          end
+
+          config[:worker] = :none unless options.key?(:worker)
         end
       end
 
@@ -349,6 +356,7 @@ module Pbt
         cause = (config[:worker] == :ractor) ? unwrap_ractor_exception(e) : e
         return :skip if cause.is_a?(PreconditionNotMet)
         raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
+        raise cause if internal_config_error?(cause)
 
         c.exception = cause
         :failure
@@ -419,6 +427,7 @@ module Pbt
             raise
           # Catch all other exceptions including RSpec's ExpectationNotMet (It inherits Exception).
           rescue Exception => e # standard:disable Lint/RescueException:
+            raise if internal_config_error?(e)
             c.exception = e
           end
 
@@ -468,6 +477,7 @@ module Pbt
         rescue *FATAL_EXCEPTIONS
           raise
         rescue Exception => e # standard:disable Lint/RescueException
+          raise if internal_config_error?(e)
           generation_error = e
         end
 
@@ -484,6 +494,7 @@ module Pbt
               skipped = true
             else
               raise cause if FATAL_EXCEPTIONS.any? { |klass| cause.is_a?(klass) }
+              raise cause if internal_config_error?(cause)
               c.exception = cause
             end
           end
@@ -634,6 +645,10 @@ module Pbt
       # @return [Exception]
       def unwrap_ractor_exception(error)
         error.cause || error
+      end
+
+      def internal_config_error?(error)
+        error.is_a?(Pbt::InvalidConfiguration) && error.instance_variable_get(:@__pbt_internal_config_error)
       end
 
       # Ruby 4 removed Ractor#take in favor of Ractor#value.
