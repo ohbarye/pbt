@@ -10,6 +10,58 @@ module Pbt
     # Exceptions that must never be treated as property failures or swallowed during shrinking.
     FATAL_EXCEPTIONS = [SystemExit, SignalException, NoMemoryError].freeze
 
+    PropertyEntry = Struct.new(:property, :kind, :location)
+    private_constant :PropertyEntry
+
+    # @private Record a property constructed during an active `Pbt.assert` / `Pbt.check` block.
+    def self.record_constructed_property(property, kind, location = nil)
+      stack = Thread.current[:__pbt_property_scopes]
+      return unless stack && !stack.empty?
+
+      stack.last << PropertyEntry.new(property, kind, location)
+    end
+
+    # @private Replace a tracked property when an immutable builder (e.g. `.before`/`.after`/`.around`) derives a copy.
+    def self.replace_constructed_property(old_property, new_property, location = nil)
+      stack = Thread.current[:__pbt_property_scopes]
+      return unless stack && !stack.empty?
+
+      frame = stack.last
+      idx = frame.rindex { |entry| entry.property.equal?(old_property) }
+      if idx
+        frame[idx] = PropertyEntry.new(new_property, frame[idx].kind, location || frame[idx].location)
+      else
+        frame << PropertyEntry.new(new_property, :property, location)
+      end
+    end
+
+    # @private Collect a property plus any delegated targets (`__getobj__`) and hook ancestors (`source_property`).
+    def self.collect_property_lineage(property)
+      lineage = []
+      visited = {}.compare_by_identity
+      queue = [property]
+      until queue.empty?
+        cursor = queue.shift
+        next if cursor.nil? || visited.key?(cursor)
+
+        visited[cursor] = true
+        lineage << cursor
+        queue << cursor.source_property if cursor.respond_to?(:source_property)
+        queue << cursor.__getobj__ if cursor.respond_to?(:__getobj__)
+      end
+      lineage
+    end
+
+    # @private Mark a property (and any delegated targets or hook ancestors) as consumed in outer construction scopes.
+    def self.mark_property_consumed_in_scopes(property, scopes)
+      return unless scopes && !scopes.empty?
+
+      lineage = collect_property_lineage(property)
+      scopes.each do |frame|
+        frame.reject! { |entry| lineage.any? { |ancestor| entry.property.equal?(ancestor) } }
+      end
+    end
+
     # Module to be extended into Pbt
     module RunnerMethods
       include Check::Tosser
@@ -46,29 +98,79 @@ module Pbt
         raise ArgumentError, "Pbt.check requires a block returning a property" unless property
 
         validate_option_keys!(options)
-        property = property.call
-
         config = Pbt.configuration.to_h.merge(options.slice(*Configuration.members))
         Check.validate_config!(config)
 
         examples = options[:examples]
         path = options[:path]
-        validate_examples_and_path!(property, examples: examples, path: path, options: options)
+        validate_examples_and_path_options!(examples: examples, path: path, options: options)
 
+        property = evaluate_property_block(property)
+        validate_examples_for_property!(property, examples: examples)
         resolve_worker_compatibility!(property, config, options)
 
         deadline = config[:timeout] ? (Process.clock_gettime(Process::CLOCK_MONOTONIC) + config[:timeout]) : nil
+        outer_scopes = Thread.current[:__pbt_property_scopes]
 
-        setup_for_ractor(config, property) do
-          if path
-            run_with_path(property, path, config, deadline).to_run_details(config)
-          else
-            run_standard(property, examples, config, deadline).to_run_details(config)
+        without_outer_property_scopes do
+          setup_for_ractor(config, property) do
+            if path
+              run_with_path(property, path, config, deadline, outer_scopes: outer_scopes).to_run_details(config)
+            else
+              run_standard(property, examples, config, deadline, outer_scopes: outer_scopes).to_run_details(config)
+            end
           end
         end
       end
 
       private
+
+      def without_outer_property_scopes
+        previous_scopes = Thread.current[:__pbt_property_scopes]
+        Thread.current[:__pbt_property_scopes] = nil
+        yield
+      ensure
+        Thread.current[:__pbt_property_scopes] = previous_scopes
+      end
+
+      def evaluate_property_block(property_block)
+        stack = (Thread.current[:__pbt_property_scopes] ||= [])
+        constructed = []
+        stack.push(constructed)
+        returned = begin
+          property_block.call
+        ensure
+          stack.pop
+          Thread.current[:__pbt_property_scopes] = nil if stack.empty?
+        end
+
+        validate_returned_property!(returned, constructed)
+        returned
+      end
+
+      def validate_returned_property!(returned, constructed)
+        valid_property = returned.respond_to?(:generate) &&
+          returned.respond_to?(:shrink) &&
+          (returned.respond_to?(:run) || returned.respond_to?(:run_in_ractor))
+
+        unless valid_property
+          raise Pbt::InvalidConfiguration,
+            "Pbt.assert / Pbt.check block must return a property (from Pbt.property or Pbt.stateful), got #{returned.class}"
+        end
+
+        accepted = Check.collect_property_lineage(returned)
+        discarded = constructed.reject { |entry| accepted.any? { |prop| entry.property.equal?(prop) } }
+        return if discarded.empty?
+
+        locations = discarded.map do |entry|
+          label = (entry.kind == :stateful) ? "Pbt.stateful" : "Pbt.property"
+          entry.location ? "#{label} at #{entry.location.path}:#{entry.location.lineno}" : label
+        end
+        raise Pbt::InvalidConfiguration,
+          "Pbt.assert / Pbt.check block constructed #{discarded.size} discarded " \
+          "#{(discarded.size == 1) ? "property" : "properties"} (#{locations.join(", ")}). " \
+          "Only the returned property is executed; wrap each property in its own Pbt.assert / Pbt.check block."
+      end
 
       def validate_option_keys!(options)
         allowed = Configuration.members + RUNNER_ONLY_OPTIONS
@@ -78,21 +180,13 @@ module Pbt
         raise Pbt::InvalidConfiguration, "unknown option(s): #{unknown.map(&:inspect).join(", ")}"
       end
 
-      def validate_examples_and_path!(property, examples:, path:, options:)
+      def validate_examples_and_path_options!(examples:, path:, options:)
         if !examples.nil? && !path.nil?
           raise Pbt::InvalidConfiguration, "examples and path cannot be used together"
         end
 
-        unless examples.nil?
-          unless examples.is_a?(Array)
-            raise Pbt::InvalidConfiguration, "examples must be an Array or nil, got #{examples.class}"
-          end
-
-          if property.respond_to?(:validate_example!)
-            examples.each_with_index do |example, index|
-              property.validate_example!(example, index: index)
-            end
-          end
+        if !examples.nil? && !examples.is_a?(Array)
+          raise Pbt::InvalidConfiguration, "examples must be an Array or nil, got #{examples.class}"
         end
 
         unless path.nil?
@@ -104,6 +198,14 @@ module Pbt
           unless options.key?(:seed)
             raise Pbt::InvalidConfiguration, "path replay requires an explicit seed: option in the same call"
           end
+        end
+      end
+
+      def validate_examples_for_property!(property, examples:)
+        return if examples.nil? || !property.respond_to?(:validate_example!)
+
+        examples.each_with_index do |example, index|
+          property.validate_example!(example, index: index)
         end
       end
 
@@ -149,8 +251,9 @@ module Pbt
         end
       end
 
-      def run_standard(property, examples, config, deadline)
+      def run_standard(property, examples, config, deadline, outer_scopes: nil)
         run_execution = Reporter::RunExecution.new(config[:verbose])
+        Check.mark_property_consumed_in_scopes(property, outer_scopes)
 
         if examples && !examples.empty?
           stopped = run_examples(property, examples, config, run_execution, deadline)
@@ -186,7 +289,7 @@ module Pbt
         false
       end
 
-      def run_with_path(property, path, config, deadline)
+      def run_with_path(property, path, config, deadline, outer_scopes: nil)
         segments = path.split(":").map(&:to_i)
         run_execution = Reporter::RunExecution.new(config[:verbose])
         run_execution.seed_path_prefix(segments)
@@ -216,6 +319,7 @@ module Pbt
           end
 
           if property.respond_to?(:shrink_case)
+            Check.mark_property_consumed_in_scopes(property, outer_scopes)
             status = execute_single_case(property, current_case, config)
             unless status == :failure
               raise Pbt::InvalidConfiguration,
@@ -267,6 +371,7 @@ module Pbt
           return run_execution
         end
 
+        Check.mark_property_consumed_in_scopes(property, outer_scopes)
         status = execute_single_case(property, current_case, config)
         if status == :skip
           raise Pbt::InvalidConfiguration,

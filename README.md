@@ -103,8 +103,15 @@ Discarded cases do not count toward `num_runs` and are skipped during shrinking.
 `Pbt` intentionally uses explicit runner/property composition (`Pbt.assert` / `Pbt.check` wrapping `Pbt.property` or `Pbt.stateful`):
 
 1. Runner options (`seed`, `num_runs`, `verbose`, `worker`, `max_skips`, `max_shrinks`, `timeout`, `no_shrink`, `examples`, `path`) stay separated from generated inputs.
-2. Predicates fail by **raising** (including RSpec `expect(...)` and Minitest assertions under default `worker: :none`). Returning `false` alone does not fail a property.
-3. Argument passing rules:
+2. Each `Pbt.assert` / `Pbt.check` block runs only the single property it returns. Constructing multiple `Pbt.property` or `Pbt.stateful` instances in the same Fiber inside one block raises `Pbt::InvalidConfiguration` so discarded properties are caught rather than silently skipped. Put each property in its own `Pbt.assert` / `Pbt.check` call:
+
+```ruby
+Pbt.assert { Pbt.property(Pbt.integer) { |n| ... } }
+Pbt.assert { Pbt.property(Pbt.string)  { |s| ... } }
+```
+
+3. Predicates fail by raising (including RSpec `expect(...)` and Minitest assertions under default `worker: :none`). Returning `false` alone does not fail a property.
+4. Argument passing rules:
    - Single arbitrary: passed directly (`Pbt.property(Pbt.integer) { |n| ... }`)
    - Multiple positional arbitraries: wrapped as a tuple (`Pbt.property(Pbt.integer, Pbt.symbol) { |n, sym| ... }`)
    - Keyword arbitraries: wrapped as a fixed hash and passed as keyword arguments under `worker: :none` (`Pbt.property(left: Pbt.integer, right: Pbt.integer) { |left:, right:| ... }`). Under `worker: :ractor`, accept a single hash parameter (`{ |h| ... }`).

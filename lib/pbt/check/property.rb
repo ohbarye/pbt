@@ -10,12 +10,16 @@ module Pbt
       EMPTY_HOOKS = Hooks.new(before: [].freeze, after: [].freeze, around: [].freeze).freeze
       private_constant :Hooks, :EMPTY_HOOKS
 
+      # @private Original property when derived via `.before`/`.after`/`.around`.
+      attr_reader :source_property
+
       # @param arb [Arbitrary]
       # @param keyword_args [Boolean] Whether generated Hash values should be splatted as keyword arguments.
       # @param splat_args [Boolean] Whether generated tuple values should be splatted as positional arguments.
       # @param positional_arity [Integer, nil] Number of positional arbitraries when `splat_args` is true.
       # @param keyword_keys [Array<Symbol>, nil] Expected keyword keys when `keyword_args` is true.
       # @param hooks [Hooks, nil] Per-iteration lifecycle hooks.
+      # @param source_property [Property, nil] Original property when derived via `.before`/`.after`/`.around`.
       # @param predicate [Proc] Predicate proc to test the generated values. Library users write this.
       def initialize(
         arb,
@@ -24,6 +28,7 @@ module Pbt
         positional_arity: nil,
         keyword_keys: nil,
         hooks: nil,
+        source_property: nil,
         &predicate
       )
         unless arb.respond_to?(:generate) && arb.respond_to?(:shrink)
@@ -37,6 +42,7 @@ module Pbt
         @positional_arity = positional_arity
         @keyword_keys = keyword_keys&.freeze
         @hooks = hooks || EMPTY_HOOKS
+        @source_property = source_property
         @predicate = predicate
       end
 
@@ -56,7 +62,8 @@ module Pbt
             before: (@hooks.before + [block]).freeze,
             after: @hooks.after,
             around: @hooks.around
-          )
+          ),
+          caller_locations(1, 1)&.first
         )
       end
 
@@ -76,7 +83,8 @@ module Pbt
             before: @hooks.before,
             after: (@hooks.after + [block]).freeze,
             around: @hooks.around
-          )
+          ),
+          caller_locations(1, 1)&.first
         )
       end
 
@@ -99,7 +107,8 @@ module Pbt
             before: @hooks.before,
             after: @hooks.after,
             around: (@hooks.around + [block]).freeze
-          )
+          ),
+          caller_locations(1, 1)&.first
         )
       end
 
@@ -205,16 +214,19 @@ module Pbt
 
       private
 
-      def derive_with_hooks(new_hooks)
-        self.class.new(
+      def derive_with_hooks(new_hooks, location)
+        derived = self.class.new(
           @arb,
           keyword_args: @keyword_args,
           splat_args: @splat_args,
           positional_arity: @positional_arity,
           keyword_keys: @keyword_keys,
           hooks: new_hooks,
+          source_property: self,
           &@predicate
         )
+        Check.replace_constructed_property(self, derived, location)
+        derived
       end
 
       def invoke_predicate(val)
