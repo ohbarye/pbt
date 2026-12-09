@@ -14,6 +14,7 @@ module Pbt
       attr_accessor verbose: bool
       attr_accessor execution_summary: Array[RunExecution::ExecutionTreeNode]
       attr_accessor run_configuration: Hash[Symbol, untyped]
+      attr_accessor stop_reason: Symbol?
     end
 
     class RunExecution
@@ -27,11 +28,16 @@ module Pbt
       attr_reader num_skips: Integer
 
       def initialize: (bool verbose) -> void
+      def seed_path_prefix: (Array[Integer] prefix) -> void
       def record_failure: (Check::Case c) -> void
+      def record_example_failure: (Check::Case c) -> void
       def record_success: (Check::Case c) -> void
       def record_skip: () -> void
       def record_too_many_skips: (TooManySkipsError error) -> void
+      def record_timeout: (TimeoutError error) -> void
+      def record_stop_reason: (Symbol reason) -> void
       def too_many_skips?: () -> bool
+      def timed_out?: () -> bool
       def success?: () -> bool
       def to_run_details: (Hash[Symbol, untyped] config) -> RunDetails
     end

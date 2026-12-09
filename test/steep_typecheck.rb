@@ -3,7 +3,7 @@
 # Consumer-side Steep typecheck smoke tests verifying public API ergonomics & generic inference.
 # Uses `# @type var` annotations so this file is both strictly checked by Steep and valid Ruby.
 
-# 1. Configuration
+# 1. Configuration, profiles, env
 Pbt.configure do |config|
   config.verbose = false
   config.worker = :none
@@ -11,6 +11,18 @@ Pbt.configure do |config|
   config.seed = 42
   config.thread_report_on_exception = false
   config.max_skips = 50
+  config.max_shrinks = 100
+  config.timeout = 10.0
+  config.no_shrink = false
+end
+
+Pbt.register_profile(:steep_test, num_runs: 5, timeout: Rational(1, 2), max_shrinks: 20, no_shrink: false)
+Pbt.load_profile(:steep_test)
+Pbt.configure_from_env({})
+Pbt.load_profile(:default)
+Pbt.configure do |config|
+  config.num_runs = 5
+  config.seed = 42
 end
 
 # 2. Arbitraries & generic inference
@@ -159,16 +171,24 @@ Pbt.assert(num_runs: 5, seed: 42, worker: :none) do
 end
 
 # @type var details: Pbt::Reporter::RunDetails
-details = Pbt.check(num_runs: 5, seed: 42) do
+details = Pbt.check(num_runs: 5, seed: 42, examples: [{x: 0, y: 1}], max_shrinks: 10, timeout: 5.0, no_shrink: false) do
   Pbt.property(x: Pbt.integer, y: Pbt.integer) do |x:, y:|
     _ = [x, y]
-  end
+  end.before { nil }.after { nil }.around { |run| run.call }
 end
 # @type var failed: bool
 failed = details.failed
 # @type var skips: Integer
 skips = details.num_skips
-_ = [failed, skips]
+# @type var stop_reason: Symbol?
+stop_reason = details.stop_reason
+_ = [failed, skips, stop_reason]
+
+# @type var path_details: Pbt::Reporter::RunDetails
+path_details = Pbt.check(seed: 42, path: "0", no_shrink: true, timeout: Rational(1, 2)) do
+  Pbt.property(Pbt.integer) { |_n| nil }
+end
+_ = path_details.failed
 
 # 4. Statistics
 # @type var stats: Pbt::Statistics[Symbol]

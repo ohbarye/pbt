@@ -233,6 +233,7 @@ module Pbt
       def stateful?: () -> true
       def generate: (?Random rng) -> Run
       def generate_for_check: (?Random rng) -> RunSample
+      def validate_example!: (untyped example, index: Integer) -> void
       def run: (Run run) -> void
       def replay: (Run run) -> void
       def same_failure?: (Exception initial_err, Exception candidate_err) -> bool

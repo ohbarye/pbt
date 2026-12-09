@@ -67,7 +67,10 @@ RSpec.describe Pbt::Check::Configuration do
                 num_runs: 5,
                 seed: anything,
                 thread_report_on_exception: false,
-                max_skips: nil
+                max_skips: nil,
+                max_shrinks: nil,
+                timeout: nil,
+                no_shrink: false
               }
             )
           end
@@ -102,7 +105,10 @@ RSpec.describe Pbt::Check::Configuration do
                 num_runs: 10,
                 seed:,
                 thread_report_on_exception: false,
-                max_skips: nil
+                max_skips: nil,
+                max_shrinks: nil,
+                timeout: nil,
+                no_shrink: false
               }
             )
           end
@@ -133,7 +139,10 @@ RSpec.describe Pbt::Check::Configuration do
                 num_runs: 5,
                 seed: anything,
                 thread_report_on_exception: false,
-                max_skips: nil
+                max_skips: nil,
+                max_shrinks: nil,
+                timeout: nil,
+                no_shrink: false
               }
             )
           end
@@ -168,7 +177,10 @@ RSpec.describe Pbt::Check::Configuration do
                 num_runs: 10,
                 seed:,
                 thread_report_on_exception: false,
-                max_skips: nil
+                max_skips: nil,
+                max_shrinks: nil,
+                timeout: nil,
+                no_shrink: false
               }
             )
           end

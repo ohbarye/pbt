@@ -7,6 +7,17 @@ module Pbt
   class TooManySkipsError < PropertyFailure
   end
 
+  class TimeoutError < PropertyFailure
+  end
+
+  class CleanupError < StandardError
+    attr_reader primary_error: Exception?
+    attr_reader cleanup_error: Exception?
+
+    def initialize: (?String? message, ?primary_error: Exception?, ?cleanup_error: Exception?) -> void
+    def self.format_message: (Exception? primary_error, Exception? cleanup_error) -> String
+  end
+
   class PreconditionNotMet < StandardError
   end
 

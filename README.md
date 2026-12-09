@@ -81,7 +81,7 @@ The above snippet is very simple but contains the basic components.
 
 `Pbt.assert` is the primary runner. It executes the property returned by the block multiple times, shrinks any failure, and raises `Pbt::PropertyFailure` with reproduction details.
 
-If you want to inspect predicate failures without raising `Pbt::PropertyFailure`, use `Pbt.check`, which returns a `Pbt::Reporter::RunDetails` struct (`failed`, `num_runs`, `num_skips`, `num_shrinks`, `seed`, `counterexample`, `counterexample_path`, `error_message`, `error_instance`, `failures`, `verbose`, `execution_summary`, `run_configuration`). Exceptions raised during property construction or value generation still propagate to the caller.
+If you want to inspect predicate failures without raising `Pbt::PropertyFailure`, use `Pbt.check`, which returns a `Pbt::Reporter::RunDetails` struct (`failed`, `num_runs`, `num_skips`, `num_shrinks`, `seed`, `counterexample`, `counterexample_path`, `error_message`, `error_instance`, `failures`, `verbose`, `execution_summary`, `run_configuration`, `stop_reason`). Exceptions raised during property construction or value generation still propagate to the caller.
 
 #### Preconditions (`Pbt.assume`)
 
@@ -102,13 +102,43 @@ Discarded cases do not count toward `num_runs` and are skipped during shrinking.
 
 `Pbt` intentionally uses explicit runner/property composition (`Pbt.assert` / `Pbt.check` wrapping `Pbt.property` or `Pbt.stateful`):
 
-1. Runner options (`seed`, `num_runs`, `verbose`, `worker`) stay separated from generated inputs.
-2. Predicates fail by **raising** (including RSpec `expect(...)` and Minitest assertions under default `worker: :none`). Returning `false` alone does not fail a property.
-3. Argument passing rules:
+1. Runner options (`seed`, `num_runs`, `verbose`, `worker`, `max_skips`, `max_shrinks`, `timeout`, `no_shrink`, `examples`, `path`) stay separated from generated inputs.
+2. Each `Pbt.assert` / `Pbt.check` block runs only the single property it returns. Constructing multiple `Pbt.property` or `Pbt.stateful` instances in the same Fiber inside one block raises `Pbt::InvalidConfiguration` so discarded properties are caught rather than silently skipped. Put each property in its own `Pbt.assert` / `Pbt.check` call:
+
+```ruby
+Pbt.assert { Pbt.property(Pbt.integer) { |n| ... } }
+Pbt.assert { Pbt.property(Pbt.string)  { |s| ... } }
+```
+
+3. Predicates fail by raising (including RSpec `expect(...)` and Minitest assertions under default `worker: :none`). Returning `false` alone does not fail a property.
+4. Argument passing rules:
    - Single arbitrary: passed directly (`Pbt.property(Pbt.integer) { |n| ... }`)
    - Multiple positional arbitraries: wrapped as a tuple (`Pbt.property(Pbt.integer, Pbt.symbol) { |n, sym| ... }`)
    - Keyword arbitraries: wrapped as a fixed hash and passed as keyword arguments under `worker: :none` (`Pbt.property(left: Pbt.integer, right: Pbt.integer) { |left:, right:| ... }`). Under `worker: :ractor`, accept a single hash parameter (`{ |h| ... }`).
    - Mixing positional and keyword arbitraries in one `Pbt.property` call raises `ArgumentError`.
+
+#### Per-Iteration Lifecycle Hooks (`before` / `after` / `around`)
+
+Attach per-case setup and cleanup hooks to a stateless `Pbt.property` using immutable chainable methods `.before`, `.after`, and `.around`. Hooks run around every pinned example, random trial, shrink candidate, and path replay (for example, wrapping each iteration in an ActiveRecord transaction rollback):
+
+```ruby
+Pbt.assert do
+  Pbt.property(Pbt.string(min: 1)) do |name|
+    user = User.create!(name: name)
+    raise "unexpected name" unless user.name == name
+  end.around do |run|
+    ActiveRecord::Base.transaction do
+      run.call
+      raise ActiveRecord::Rollback
+    end
+  end
+end
+```
+
+- Execution order: outer `.around` (first declared) -> inner `.around` -> `.before` (declaration order) -> predicate -> `.after` (reverse declaration order, always executed even on failure, `Pbt.assume` skip, or non-local exit).
+- `around` hooks must call `run.call` synchronously once per iteration; omitting or repeating `run.call` raises `Pbt::InvalidConfiguration`.
+- If a cleanup hook raises, `Pbt::CleanupError` preserves both `primary_error` and `cleanup_error` and halts shrinking so corrupted state is not reused.
+- Properties with lifecycle hooks run sequentially under `worker: :none` (explicit `worker: :ractor` raises `Pbt::InvalidConfiguration`). For stateful properties, use `m.sut` / `m.teardown` or `m.around` inside `Pbt.stateful`.
 
 #### Arbitrary
 
@@ -312,18 +342,31 @@ Pbt::PropertyFailure:
   counterexample: [0, -1]
   Shrunk 40 time(s)
   Got RuntimeError: Sort algorithm is wrong.
+  path: "22:0:1:0"
   # and backtraces
 ```
 
-You can reproduce the failure by passing the seed to `Pbt.assert`.
+You can reproduce the failure by passing the `seed:` (and optionally `path:` to jump directly to the minimized counterexample without re-running shrinking) to `Pbt.assert`:
 
 ```ruby
-Pbt.assert(seed: 43738985293126714007411539287084402325) do
-  Pbt.property(Pbt.array(Pbt.integer)) do |number|
+Pbt.assert(seed: 43738985293126714007411539287084402325, path: "22:0:1:0") do
+  Pbt.property(Pbt.array(Pbt.integer)) do |numbers|
     # your test
   end
 end
 ```
+
+`path:` ignores `num_runs:` and `max_skips:`. Pass `no_shrink: true` alongside `path:` to run only that exact target case for stateless properties. Once a bug is fixed, pin the regression input with `examples:` so it always runs before random generation without disturbing the RNG stream (if `Pbt.assume` skips a pinned example, it is recorded in `num_skips` without failing the run):
+
+```ruby
+Pbt.assert(examples: [[0, -1], []]) do
+  Pbt.property(Pbt.array(Pbt.integer)) do |numbers|
+    # your test
+  end
+end
+```
+
+For `Pbt.stateful`, `path:` replay executes intermediate runs along the path to reconstruct shrink candidates (even with `no_shrink: true`). Prefer `property.replay(details.counterexample)` or passing `[details.counterexample]` in `examples:` to re-verify a minimized `Pbt::Stateful::Run` directly.
 
 ### Verbose mode
 
@@ -392,15 +435,41 @@ Pbt.configure do |config|
   # Maximum number of skipped cases allowed via `Pbt.assume`.
   # Defaults to `num_runs * 10` when `nil`.
   config.max_skips = nil
+
+  # Maximum number of shrink candidate evaluations after a failure (`nil` uses the default safety cap).
+  config.max_shrinks = nil
+
+  # Cooperative wall-clock time budget in seconds checked between cases (`nil` disables timeout).
+  # Raises `Pbt::TimeoutError` if exceeded before finding a failure; halts shrinking and keeps the smallest
+  # counterexample if exceeded during shrinking.
+  config.timeout = nil
+
+  # Skip shrinking after the first failure when `true`. Default is `false`.
+  config.no_shrink = false
 end
 ```
 
 Or, you can pass the configuration to `Pbt.assert` as an argument.
 
 ```ruby
-Pbt.assert(num_runs: 100, seed: 42) do
+Pbt.assert(num_runs: 100, seed: 42, max_shrinks: 200, timeout: 10) do
   # ...
 end
+```
+
+### Profiles and Environment Variables
+
+Use named profiles (`:default`, `:ci`, `:quick`, or custom profiles via `Pbt.register_profile`) and the opt-in `Pbt.configure_from_env` helper to switch between fast local runs and thorough CI runs without editing specs:
+
+```ruby
+# In spec_helper.rb / test_helper.rb
+Pbt.register_profile(:nightly, num_runs: 5_000, timeout: 60)
+Pbt.configure_from_env # reads PBT_PROFILE, PBT_NUM_RUNS, PBT_SEED, PBT_WORKER, PBT_VERBOSE, PBT_MAX_SKIPS, PBT_MAX_SHRINKS, PBT_TIMEOUT, PBT_NO_SHRINK
+```
+
+```shell
+PBT_PROFILE=ci bundle exec rspec
+PBT_NUM_RUNS=20 PBT_NO_SHRINK=1 bundle exec rspec
 ```
 
 ## Concurrency methods

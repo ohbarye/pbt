@@ -16,7 +16,8 @@ module Pbt
       :failures,
       :verbose,
       :execution_summary,
-      :run_configuration
+      :run_configuration,
+      :stop_reason
     )
   end
 end

@@ -18,6 +18,9 @@ module Pbt
           if @run_details.error_instance.is_a?(TooManySkipsError)
             raise TooManySkipsError, format_too_many_skips_message
           end
+          if @run_details.error_instance.is_a?(TimeoutError)
+            raise TimeoutError, format_timeout_message
+          end
 
           message = []
           message << format_error_message
@@ -42,6 +45,14 @@ module Pbt
       end
 
       # @return [String]
+      def format_timeout_message
+        <<~MSG.chomp
+          #{@run_details.error_message}
+            seed: #{@run_details.seed}
+        MSG
+      end
+
+      # @return [String]
       def format_error_message
         counterexample_str = format_counterexample
         error_line = "Got #{@run_details.error_instance.class}: #{@run_details.error_message}"
@@ -49,13 +60,20 @@ module Pbt
           error_line = "#{error_line}\n    (cause: #{@run_details.error_instance.cause.class})"
         end
 
-        <<~MSG.chomp
-          Property failed after #{@run_details.num_runs} test(s)
-            seed: #{@run_details.seed}
-            counterexample:#{counterexample_str}
-            Shrunk #{@run_details.num_shrinks} time(s)
-            #{error_line}
-        MSG
+        lines = [
+          "Property failed after #{@run_details.num_runs} test(s)",
+          "  seed: #{@run_details.seed}",
+          "  counterexample:#{counterexample_str}",
+          "  Shrunk #{@run_details.num_shrinks} time(s)",
+          "  #{error_line}"
+        ]
+        if @run_details.counterexample_path
+          lines << "  path: #{@run_details.counterexample_path.inspect}"
+        end
+        if @run_details.stop_reason && @run_details.stop_reason != :no_shrink
+          lines << "  (shrinking stopped early: #{@run_details.stop_reason})"
+        end
+        lines.join("\n")
       end
 
       def format_counterexample
@@ -80,11 +98,12 @@ module Pbt
       end
 
       def error_backtrace
+        err = @run_details.error_instance
         locations =
-          if @run_details.error_instance.is_a?(Pbt::Stateful::StepFailure)
-            @run_details.error_instance.backtrace || @run_details.error_instance.backtrace_locations
+          if err.is_a?(Pbt::Stateful::StepFailure) || err.is_a?(Pbt::CleanupError)
+            err.backtrace || err.backtrace_locations
           else
-            @run_details.error_instance.backtrace_locations
+            err.backtrace_locations || err.backtrace
           end
         return "" if locations.nil? # It can be nil.
 

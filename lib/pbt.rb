@@ -15,6 +15,30 @@ module Pbt
   # Represents a property-based test failure caused by exceeding the skip budget via `Pbt.assume`.
   class TooManySkipsError < PropertyFailure; end
 
+  # Represents a property-based test failure caused by exceeding the configured `timeout` before completing runs.
+  class TimeoutError < PropertyFailure; end
+
+  # Represents an error raised during a stateless lifecycle cleanup hook (`after` or post-run `around`).
+  class CleanupError < StandardError
+    attr_reader :primary_error, :cleanup_error
+
+    def initialize(message = nil, primary_error: nil, cleanup_error: nil)
+      @primary_error = primary_error
+      @cleanup_error = cleanup_error
+      super(message || self.class.format_message(primary_error, cleanup_error))
+    end
+
+    def self.format_message(primary_error, cleanup_error)
+      if primary_error && cleanup_error
+        "#{primary_error.class}: #{primary_error.message}\n  (cleanup error: #{cleanup_error.class}: #{cleanup_error.message})"
+      elsif cleanup_error
+        "cleanup hook failed: #{cleanup_error.class}: #{cleanup_error.message}"
+      else
+        "cleanup hook failed"
+      end
+    end
+  end
+
   # Internal control-flow exception raised by `Pbt.assume` when a precondition is not met.
   class PreconditionNotMet < StandardError; end
 
@@ -68,12 +92,16 @@ module Pbt
     raise ArgumentError, "Pbt.property requires a predicate block" unless predicate
 
     arb = to_arbitrary(args, kwargs)
-    Check::Property.new(
+    prop = Check::Property.new(
       arb,
       keyword_args: args.empty? && !kwargs.empty?,
       splat_args: args.size > 1,
+      positional_arity: (args.size > 1) ? args.size : nil,
+      keyword_keys: (args.empty? && !kwargs.empty?) ? kwargs.keys : nil,
       &predicate
     )
+    Check.record_constructed_property(prop, :property, caller_locations(1, 1)&.first)
+    prop
   end
 
   # Create a stateful property-based test using a yield-based model builder DSL.
@@ -92,12 +120,14 @@ module Pbt
     builder = Stateful::SpecBuilder.new
     yield(builder)
     spec = builder.build
-    Stateful::Property.new(
+    prop = Stateful::Property.new(
       spec: spec,
       max_steps: max_steps,
       min_steps: min_steps,
       max_shrink_attempts: max_shrink_attempts
     )
+    Check.record_constructed_property(prop, :stateful, caller_locations(1, 1)&.first)
+    prop
   end
 
   # Inspect an independent sample of generated values, optionally grouped by a classifier.

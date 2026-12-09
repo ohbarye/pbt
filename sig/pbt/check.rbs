@@ -1,8 +1,10 @@
 module Pbt
   module Check
     FATAL_EXCEPTIONS: Array[singleton(Exception)]
+    SUPPORTED_WORKERS: Array[worker_mode]
 
     type worker_mode = :none | :ractor
+    type timeout_value = Numeric
 
     interface _Property
       def generate: (?Random rng) -> untyped
@@ -18,6 +20,9 @@ module Pbt
       attr_accessor seed: Integer
       attr_accessor thread_report_on_exception: bool
       attr_accessor max_skips: Integer?
+      attr_accessor max_shrinks: Integer?
+      attr_accessor timeout: timeout_value?
+      attr_accessor no_shrink: bool
 
       def initialize: (
         ?verbose: bool,
@@ -25,13 +30,30 @@ module Pbt
         ?num_runs: Integer,
         ?seed: Integer,
         ?thread_report_on_exception: bool,
-        ?max_skips: Integer?
+        ?max_skips: Integer?,
+        ?max_shrinks: Integer?,
+        ?timeout: timeout_value?,
+        ?no_shrink: bool
       ) -> void
     end
 
     module ConfigurationMethods
       def configuration: () -> Configuration
       def configure: () { (Configuration) -> untyped } -> untyped
+      def register_profile: (
+        Symbol | String name,
+        ?verbose: bool,
+        ?worker: worker_mode,
+        ?num_runs: Integer,
+        ?seed: Integer,
+        ?thread_report_on_exception: bool,
+        ?max_skips: Integer?,
+        ?max_shrinks: Integer?,
+        ?timeout: timeout_value?,
+        ?no_shrink: bool
+      ) -> Hash[Symbol, untyped]
+      def load_profile: (Symbol | String name) -> Configuration
+      def configure_from_env: (?untyped env) -> Configuration
     end
 
     class Case < Struct[untyped]
@@ -43,9 +65,24 @@ module Pbt
     end
 
     class Property
-      def initialize: (Arbitrary::_Arbitrary[untyped] arb, ?keyword_args: bool, ?splat_args: bool) { (*untyped, **untyped) -> untyped } -> void
+      attr_reader source_property: Property?
+
+      def initialize: (
+        Arbitrary::_Arbitrary[untyped] arb,
+        ?keyword_args: bool,
+        ?splat_args: bool,
+        ?positional_arity: Integer?,
+        ?keyword_keys: Array[Symbol]?,
+        ?hooks: untyped,
+        ?source_property: Property?
+      ) { (*untyped, **untyped) -> untyped } -> void
+      def before: () { () -> untyped } -> Property
+      def after: () { () -> untyped } -> Property
+      def around: () { (^() -> void) -> untyped } -> Property
+      def hooks?: () -> bool
       def generate: (?Random rng) -> untyped
       def generate_for_check: (Random rng) -> untyped
+      def validate_example!: (untyped example, index: Integer) -> void
       def shrink: (untyped val) -> Enumerator[untyped, untyped]
       def run: (untyped val) -> void
       def run_in_ractor: (untyped val) -> Ractor
@@ -58,7 +95,12 @@ module Pbt
         ?num_runs: Integer,
         ?seed: Integer,
         ?thread_report_on_exception: bool,
-        ?max_skips: Integer?
+        ?max_skips: Integer?,
+        ?max_shrinks: Integer?,
+        ?timeout: timeout_value?,
+        ?no_shrink: bool,
+        ?examples: Array[untyped]?,
+        ?path: String?
       ) { () -> _Property } -> void
 
       def check: (
@@ -67,7 +109,12 @@ module Pbt
         ?num_runs: Integer,
         ?seed: Integer,
         ?thread_report_on_exception: bool,
-        ?max_skips: Integer?
+        ?max_skips: Integer?,
+        ?max_shrinks: Integer?,
+        ?timeout: timeout_value?,
+        ?no_shrink: bool,
+        ?examples: Array[untyped]?,
+        ?path: String?
       ) { () -> _Property } -> Reporter::RunDetails
     end
   end
