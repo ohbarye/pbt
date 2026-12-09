@@ -2,6 +2,9 @@
 
 module Pbt
   module Arbitrary
+    class EmptyDomainError < ArgumentError; end
+    class FilterExhaustedError < StandardError; end
+
     # A generated value and its lazy shrink tree. Each sample owns its provenance.
     class Sample
       attr_reader :value
@@ -47,7 +50,7 @@ module Pbt
       end
 
       def self.validate_bound_arbitrary!(arb)
-        return arb if arb.is_a?(Arbitrary) || (arb.respond_to?(:generate) && arb.respond_to?(:shrink))
+        return arb if arb.respond_to?(:generate) && arb.respond_to?(:shrink)
 
         raise ArgumentError, "bind block must return an arbitrary responding to generate and shrink, got #{arb.class}"
       end

@@ -4,10 +4,19 @@ module Pbt
   module Check
     SUPPORTED_WORKERS = [:none, :ractor].freeze
 
+    BOOLEAN_OPTIONS = [:no_shrink, :verbose, :thread_report_on_exception].freeze
+    private_constant :BOOLEAN_OPTIONS
+
     # Shared configuration hash validator used by both `ConfigurationMethods` and `RunnerMethods`.
     #
     # @private
     def self.validate_config!(config)
+      validate_core_options!(config)
+      validate_limit_options!(config)
+      BOOLEAN_OPTIONS.each { |key| validate_boolean_option!(config, key) }
+    end
+
+    def self.validate_core_options!(config)
       num_runs = config[:num_runs]
       unless num_runs.is_a?(Integer) && num_runs.positive?
         raise Pbt::InvalidConfiguration, "num_runs must be a positive Integer, got #{num_runs.inspect}"
@@ -22,37 +31,47 @@ module Pbt
       unless seed.is_a?(Integer)
         raise Pbt::InvalidConfiguration, "seed must be an Integer, got #{seed.inspect}"
       end
+    end
+    private_class_method :validate_core_options!
 
+    def self.validate_limit_options!(config)
       max_skips = config[:max_skips]
-      if !max_skips.nil? && !(max_skips.is_a?(Integer) && max_skips >= 0)
+      unless valid_optional_non_negative_integer?(max_skips)
         raise Pbt::InvalidConfiguration, "max_skips must be a non-negative Integer or nil"
       end
 
       max_shrinks = config[:max_shrinks]
-      if !max_shrinks.nil? && !(max_shrinks.is_a?(Integer) && max_shrinks >= 0)
+      unless valid_optional_non_negative_integer?(max_shrinks)
         raise Pbt::InvalidConfiguration, "max_shrinks must be a non-negative Integer or nil, got #{max_shrinks.inspect}"
       end
 
       timeout = config[:timeout]
-      if !timeout.nil? && !(timeout.is_a?(Numeric) && !timeout.is_a?(Complex) && timeout.to_f.finite? && timeout > 0)
+      unless valid_optional_positive_timeout?(timeout)
         raise Pbt::InvalidConfiguration, "timeout must be a positive finite Numeric or nil, got #{timeout.inspect}"
       end
-
-      no_shrink = config[:no_shrink]
-      unless no_shrink == true || no_shrink == false
-        raise Pbt::InvalidConfiguration, "no_shrink must be a Boolean, got #{no_shrink.inspect}"
-      end
-
-      verbose = config[:verbose]
-      unless verbose == true || verbose == false
-        raise Pbt::InvalidConfiguration, "verbose must be a Boolean, got #{verbose.inspect}"
-      end
-
-      thread_report = config[:thread_report_on_exception]
-      unless thread_report == true || thread_report == false
-        raise Pbt::InvalidConfiguration, "thread_report_on_exception must be a Boolean, got #{thread_report.inspect}"
-      end
     end
+    private_class_method :validate_limit_options!
+
+    def self.valid_optional_non_negative_integer?(value)
+      value.nil? || (value.is_a?(Integer) && value >= 0)
+    end
+    private_class_method :valid_optional_non_negative_integer?
+
+    def self.valid_optional_positive_timeout?(value)
+      return true if value.nil?
+
+      real_numeric = value.is_a?(Numeric) && !value.is_a?(Complex)
+      real_numeric && value.to_f.finite? && value > 0
+    end
+    private_class_method :valid_optional_positive_timeout?
+
+    def self.validate_boolean_option!(config, key)
+      value = config[key]
+      return if value == true || value == false
+
+      raise Pbt::InvalidConfiguration, "#{key} must be a Boolean, got #{value.inspect}"
+    end
+    private_class_method :validate_boolean_option!
 
     # Configuration for Pbt.
     Configuration = Struct.new(
@@ -207,36 +226,27 @@ module Pbt
         end
       end
 
+      ENV_PARSERS = [
+        ["PBT_NUM_RUNS", :num_runs=, :parse_env_positive_integer!],
+        ["PBT_SEED", :seed=, :parse_env_integer!],
+        ["PBT_WORKER", :worker=, :parse_env_worker!],
+        ["PBT_VERBOSE", :verbose=, :parse_env_boolean!],
+        ["PBT_MAX_SKIPS", :max_skips=, :parse_env_non_negative_integer!],
+        ["PBT_MAX_SHRINKS", :max_shrinks=, :parse_env_non_negative_integer!],
+        ["PBT_TIMEOUT", :timeout=, :parse_env_positive_float!],
+        ["PBT_NO_SHRINK", :no_shrink=, :parse_env_boolean!]
+      ].freeze
+      private_constant :ENV_PARSERS
+
       def apply_env_to_config!(cfg, env)
-        profile_name = env_value(env, "PBT_PROFILE")
-        if profile_name
+        if (profile_name = env_value(env, "PBT_PROFILE"))
           profile = lookup_profile!(normalize_profile_name!(profile_name))
           apply_profile_to_config!(cfg, profile)
         end
 
-        if (raw = env_value(env, "PBT_NUM_RUNS"))
-          cfg.num_runs = parse_env_positive_integer!("PBT_NUM_RUNS", raw)
-        end
-        if (raw = env_value(env, "PBT_SEED"))
-          cfg.seed = parse_env_integer!("PBT_SEED", raw)
-        end
-        if (raw = env_value(env, "PBT_WORKER"))
-          cfg.worker = parse_env_worker!("PBT_WORKER", raw)
-        end
-        if (raw = env_value(env, "PBT_VERBOSE"))
-          cfg.verbose = parse_env_boolean!("PBT_VERBOSE", raw)
-        end
-        if (raw = env_value(env, "PBT_MAX_SKIPS"))
-          cfg.max_skips = parse_env_non_negative_integer!("PBT_MAX_SKIPS", raw)
-        end
-        if (raw = env_value(env, "PBT_MAX_SHRINKS"))
-          cfg.max_shrinks = parse_env_non_negative_integer!("PBT_MAX_SHRINKS", raw)
-        end
-        if (raw = env_value(env, "PBT_TIMEOUT"))
-          cfg.timeout = parse_env_positive_float!("PBT_TIMEOUT", raw)
-        end
-        if (raw = env_value(env, "PBT_NO_SHRINK"))
-          cfg.no_shrink = parse_env_boolean!("PBT_NO_SHRINK", raw)
+        ENV_PARSERS.each do |env_key, setter, parser|
+          raw = env_value(env, env_key)
+          cfg.public_send(setter, send(parser, env_key, raw)) if raw
         end
       end
 

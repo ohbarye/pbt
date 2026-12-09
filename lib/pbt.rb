@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "pbt/version"
+require_relative "pbt/value_graph"
 require_relative "pbt/statistics"
 require_relative "pbt/arbitrary/arbitrary_methods"
 require_relative "pbt/check/runner_methods"

@@ -35,14 +35,7 @@ module Pbt
 
       # @see Arbitrary#cover?
       def cover?(value)
-        unknown = false
-        @arbitraries.each do |arb|
-          covered = Arbitrary.cover_result(arb, value)
-          return true if covered == true
-
-          unknown = true if covered.nil?
-        end
-        unknown ? nil : false
+        Arbitrary.any_cover?(@arbitraries, value)
       end
 
       # A bare value cannot identify its source arbitrary. Use `sample` or `Pbt.property` to shrink.

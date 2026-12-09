@@ -145,79 +145,54 @@ module Pbt
       # @return [RunDetails] Details of the run.
       def to_run_details(config)
         if success?
-          RunDetails.new(
-            failed: false,
-            num_runs: @num_successes,
-            num_skips: @num_skips,
-            num_shrinks: 0,
-            seed: config[:seed],
-            counterexample: nil,
-            counterexample_path: nil,
-            error_message: nil,
-            error_instance: nil,
-            failures: @failures,
-            verbose: @verbose,
-            execution_summary: @root_execution_trees,
-            run_configuration: config,
-            stop_reason: @stop_reason
-          )
+          build_run_details(config, failed: false, num_runs: @num_successes)
         elsif @too_many_skips_error
-          RunDetails.new(
-            failed: true,
-            num_runs: @num_successes,
-            num_skips: @num_skips,
-            num_shrinks: 0,
-            seed: config[:seed],
-            counterexample: nil,
-            counterexample_path: nil,
-            error_message: @too_many_skips_error.message,
-            error_instance: @too_many_skips_error,
-            failures: @failures,
-            verbose: @verbose,
-            execution_summary: @root_execution_trees,
-            run_configuration: config,
-            stop_reason: @stop_reason
-          )
+          build_run_details(config, failed: true, num_runs: @num_successes, error: @too_many_skips_error)
         elsif @timeout_error
-          RunDetails.new(
-            failed: true,
-            num_runs: @num_successes,
-            num_skips: @num_skips,
-            num_shrinks: 0,
-            seed: config[:seed],
-            counterexample: nil,
-            counterexample_path: nil,
-            error_message: @timeout_error.message,
-            error_instance: @timeout_error,
-            failures: @failures,
-            verbose: @verbose,
-            execution_summary: @root_execution_trees,
-            run_configuration: config,
-            stop_reason: @stop_reason
-          )
+          build_run_details(config, failed: true, num_runs: @num_successes, error: @timeout_error)
         else
           num_shrinks = @example_failure ? 0 : (@failures.size - 1)
           counterexample_path = (@example_failure || @path_to_failure.empty?) ? nil : @path_to_failure.join(":")
-          RunDetails.new(
+          build_run_details(
+            config,
             failed: true,
             num_runs: @num_runs_on_failure,
-            num_skips: @num_skips,
             num_shrinks: num_shrinks,
-            seed: config[:seed],
             counterexample: @value,
             counterexample_path: counterexample_path,
-            error_message: @failure.message,
-            error_instance: @failure,
-            failures: @failures,
-            verbose: @verbose,
-            execution_summary: @root_execution_trees,
-            run_configuration: config,
-            stop_reason: @stop_reason
+            error: @failure
           )
         end
       end
 
       private
+
+      def build_run_details(
+        config,
+        failed:,
+        num_runs:,
+        num_shrinks: 0,
+        counterexample: nil,
+        counterexample_path: nil,
+        error: nil
+      )
+        RunDetails.new(
+          failed: failed,
+          num_runs: num_runs,
+          num_skips: @num_skips,
+          num_shrinks: num_shrinks,
+          seed: config[:seed],
+          counterexample: counterexample,
+          counterexample_path: counterexample_path,
+          error_message: error&.message,
+          error_instance: error,
+          failures: @failures,
+          verbose: @verbose,
+          execution_summary: @root_execution_trees,
+          run_configuration: config,
+          stop_reason: @stop_reason
+        )
+      end
 
       # @param result [Symbol] The result of the current node.
       # @param value [Object] The value to test.

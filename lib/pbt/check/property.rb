@@ -124,32 +124,9 @@ module Pbt
       # @private
       def validate_example!(example, index:)
         if @keyword_args
-          unless example.is_a?(Hash)
-            raise Pbt::InvalidConfiguration,
-              "example at index #{index} must be a Hash for keyword property, got #{example.class}"
-          end
-
-          if @keyword_keys
-            missing = @keyword_keys - example.keys
-            extra = example.keys - @keyword_keys
-            unless missing.empty? && extra.empty?
-              parts = []
-              parts << "missing keys: #{missing.inspect}" unless missing.empty?
-              parts << "unexpected keys: #{extra.inspect}" unless extra.empty?
-              raise Pbt::InvalidConfiguration,
-                "example at index #{index} has mismatched keyword keys (#{parts.join(", ")})"
-            end
-          end
+          validate_keyword_example!(example, index)
         elsif @splat_args
-          unless example.is_a?(Array)
-            raise Pbt::InvalidConfiguration,
-              "example at index #{index} must be an Array for multi-arbitrary property, got #{example.class}"
-          end
-
-          if @positional_arity && example.size != @positional_arity
-            raise Pbt::InvalidConfiguration,
-              "example at index #{index} must have #{@positional_arity} element(s), got #{example.size}"
-          end
+          validate_positional_example!(example, index)
         end
       end
 
@@ -213,6 +190,39 @@ module Pbt
       end
 
       private
+
+      def validate_keyword_example!(example, index)
+        unless example.is_a?(Hash)
+          raise Pbt::InvalidConfiguration,
+            "example at index #{index} must be a Hash for keyword property, got #{example.class}"
+        end
+
+        validate_keyword_keys!(example, index) if @keyword_keys
+      end
+
+      def validate_keyword_keys!(example, index)
+        missing = @keyword_keys - example.keys
+        extra = example.keys - @keyword_keys
+        return if missing.empty? && extra.empty?
+
+        parts = []
+        parts << "missing keys: #{missing.inspect}" unless missing.empty?
+        parts << "unexpected keys: #{extra.inspect}" unless extra.empty?
+        raise Pbt::InvalidConfiguration,
+          "example at index #{index} has mismatched keyword keys (#{parts.join(", ")})"
+      end
+
+      def validate_positional_example!(example, index)
+        unless example.is_a?(Array)
+          raise Pbt::InvalidConfiguration,
+            "example at index #{index} must be an Array for multi-arbitrary property, got #{example.class}"
+        end
+
+        if @positional_arity && example.size != @positional_arity
+          raise Pbt::InvalidConfiguration,
+            "example at index #{index} must have #{@positional_arity} element(s), got #{example.size}"
+        end
+      end
 
       def derive_with_hooks(new_hooks, location)
         derived = self.class.new(
@@ -283,12 +293,18 @@ module Pbt
           body_error = e
         ensure
           run_after_hooks(@hooks.after.size - 1, errors)
-          if non_local_exit
-            raise errors[:non_shrinkable] if errors[:non_shrinkable]
-            raise build_cleanup_error(nil, errors[:cleanup]) if errors[:cleanup]
-          end
+          raise_non_local_after_errors!(errors) if non_local_exit
         end
 
+        raise_before_and_after_errors!(body_error, errors)
+      end
+
+      def raise_non_local_after_errors!(errors)
+        raise errors[:non_shrinkable] if errors[:non_shrinkable]
+        raise build_cleanup_error(nil, errors[:cleanup]) if errors[:cleanup]
+      end
+
+      def raise_before_and_after_errors!(body_error, errors)
         raise body_error if non_shrinkable_error?(body_error)
         raise errors[:non_shrinkable] if errors[:non_shrinkable]
 
@@ -300,60 +316,60 @@ module Pbt
       end
 
       def run_around_hook(around_hook, next_step)
-        call_count = 0
-        completed = false
-        body_error = nil
-        owner_fiber = Fiber.current
-        active = true
-
-        run = lambda do
-          unless active
-            raise hook_config_error("around hook cannot call run after returning")
-          end
-          unless Fiber.current.equal?(owner_fiber)
-            raise hook_config_error("around hook must call run synchronously on the same Fiber")
-          end
-
-          call_count += 1
-          if call_count > 1
-            raise hook_config_error("around hook must call run exactly once (called #{call_count} times)")
-          end
-
-          begin
-            next_step.call
-            completed = true
-          rescue Exception => e # standard:disable Lint/RescueException
-            body_error = e
-            raise
-          end
-        end
+        state = {call_count: 0, completed: false, body_error: nil, active: true, owner_fiber: Fiber.current}
+        run = build_around_runner(next_step, state)
 
         begin
           around_hook.call(run)
         rescue Exception => e # standard:disable Lint/RescueException
-          raise body_error if non_shrinkable_error?(body_error)
-          raise e if non_shrinkable_error?(e)
-          raise e if body_error && e.equal?(body_error)
+          handle_around_exception!(e, state)
+        ensure
+          state[:active] = false
+        end
 
-          if call_count == 0
-            # Error raised in around setup before calling run; treat as a normal case failure.
-            raise e
+        validate_around_completion!(state)
+      end
+
+      def build_around_runner(next_step, state)
+        lambda do
+          raise hook_config_error("around hook cannot call run after returning") unless state[:active]
+          unless Fiber.current.equal?(state[:owner_fiber])
+            raise hook_config_error("around hook must call run synchronously on the same Fiber")
           end
 
-          raise build_cleanup_error(body_error, e)
-        ensure
-          active = false
+          state[:call_count] += 1
+          if state[:call_count] > 1
+            raise hook_config_error("around hook must call run exactly once (called #{state[:call_count]} times)")
+          end
+
+          begin
+            next_step.call
+            state[:completed] = true
+          rescue Exception => e # standard:disable Lint/RescueException
+            state[:body_error] = e
+            raise
+          end
+        end
+      end
+
+      def handle_around_exception!(error, state)
+        body_error = state[:body_error]
+        raise body_error if non_shrinkable_error?(body_error)
+        raise error if non_shrinkable_error?(error)
+        raise error if body_error && error.equal?(body_error)
+        # Error raised in around setup before calling run; treat as a normal case failure.
+        raise error if state[:call_count].zero?
+
+        raise build_cleanup_error(body_error, error)
+      end
+
+      def validate_around_completion!(state)
+        if state[:call_count] != 1
+          raise hook_config_error("around hook must call run exactly once (called #{state[:call_count]} times)")
         end
 
-        if call_count != 1
-          raise hook_config_error("around hook must call run exactly once (called #{call_count} times)")
-        end
-
-        raise body_error if body_error
-
-        unless completed
-          raise hook_config_error("around hook must let run complete before returning")
-        end
+        raise state[:body_error] if state[:body_error]
+        raise hook_config_error("around hook must let run complete before returning") unless state[:completed]
       end
 
       def build_cleanup_error(body_error, cleanup_error)
