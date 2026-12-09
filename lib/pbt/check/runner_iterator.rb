@@ -163,37 +163,12 @@ module Pbt
       #
       # @return [Boolean]
       def has_next?
-        return false if @run_execution.too_many_skips? || @run_execution.timed_out? || @shrink_stopped
+        return false if stopped_before_peek?
 
-        if shrinking?
-          if shrink_budget_exhausted?
-            @run_execution.record_stop_reason(@no_shrink ? :no_shrink : :max_shrinks)
-            @shrink_stopped = true
-            return false
-          end
-          return false if check_deadline!
-        elsif @target_runs && @random_successes >= @target_runs
-          return false
-        elsif check_deadline!(allow_first_case: true)
-          return false
-        end
-
-        begin
-          @next_values.peek
-          true
-        rescue StopIteration
-          if @target_runs && @initial_failure.nil?
-            remaining = @target_runs - @random_successes
-            if remaining.positive?
-              return false if check_deadline!(allow_first_case: true)
-
-              @next_values = next_initial_batch(remaining)
-              @next_values.peek
-              return true
-            end
-          end
-          false
-        end
+        @next_values.peek
+        true
+      rescue StopIteration
+        refill_initial_batch?
       end
 
       # Map a pass-local index to the stream index during initial runs, or keep local index during shrinking.
@@ -248,92 +223,135 @@ module Pbt
       def handle_result(c)
         was_shrinking = shrinking?
         @shrink_attempts += 1 if was_shrinking
+        return handle_success(c, was_shrinking) unless c.exception
 
-        if c.exception
-          is_cleanup_error = c.exception.is_a?(Pbt::CleanupError)
-          if was_shrinking && is_cleanup_error
-            if c.exception.primary_error.nil?
-              # Do not mask the real counterexample with a cleanup-only failure introduced on a smaller candidate.
-              @run_execution.record_stop_reason(:cleanup_error)
-              @shrink_stopped = true
-              @next_values = [].each
-              return true
-            end
-            if @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception.primary_error)
-              @run_execution.record_stop_reason(:cleanup_error)
-              @shrink_stopped = true
-              @next_values = [].each
-              return true
-            end
-          elsif was_shrinking && @property.respond_to?(:same_failure?) && !@property.same_failure?(@initial_failure, c.exception)
-            return stop_if_shrink_budget_exhausted?
-          end
-
-          # failed run
-          @initial_failure ||= c.exception
-          @run_execution.record_failure(c)
-          @shrink_steps += 1 if was_shrinking
-
-          if is_cleanup_error
-            if @no_shrink
-              @run_execution.record_stop_reason(:no_shrink)
-            elsif was_shrinking
-              @run_execution.record_stop_reason(:cleanup_error)
-            end
-            @shrink_stopped = true
-            @next_values = [].each
-            return true
-          end
-
-          if !@max_shrink_attempts.nil? && @shrink_attempts >= @max_shrink_attempts
-            if @no_shrink
-              @run_execution.record_stop_reason(:no_shrink)
-            elsif @max_shrink_attempts.zero?
-              @run_execution.record_stop_reason(:max_shrinks) if has_shrink_candidates_for?(c)
-            else
-              @run_execution.record_stop_reason(:max_shrinks)
-            end
-            @shrink_stopped = true
-            @next_values = [].each
-            return true
-          end
-
-          @shrink_level_offset = 0
-          @next_values =
-            if @max_shrink_attempts.nil? && @shrink_steps >= @max_shrink_steps
-              @run_execution.record_stop_reason(:max_shrinks) if has_shrink_candidates_for?(c)
-              @shrink_stopped = true
-              [].each
-            elsif @property.respond_to?(:shrink_case)
-              @property.shrink_case(c)
-            elsif c.sample
-              c.sample.shrink
-            else
-              mark_bare_seen(c.val)
-              filter_seen_bare_candidates(@property.shrink(c.val))
-            end
-          true
-        else
-          # successful run
-          @random_successes += 1 unless was_shrinking
-          @run_execution.record_success(c)
-          was_shrinking ? stop_if_shrink_budget_exhausted? : false
-        end
+        handle_failure(c, was_shrinking)
       end
 
       private
 
-      def has_shrink_candidates_for?(c)
-        enum =
-          if @property.respond_to?(:shrink_case)
-            @property.shrink_case(c)
-          elsif c.sample
-            c.sample.shrink
-          else
-            mark_bare_seen(c.val)
-            filter_seen_bare_candidates(@property.shrink(c.val))
+      def stopped_before_peek?
+        return true if @run_execution.too_many_skips? || @run_execution.timed_out? || @shrink_stopped
+
+        if shrinking?
+          return stop_shrinking!(@no_shrink ? :no_shrink : :max_shrinks) if shrink_budget_exhausted?
+
+          return check_deadline!
+        end
+
+        return true if initial_runs_completed?
+
+        check_deadline!(allow_first_case: true)
+      end
+
+      def initial_runs_completed?
+        !@target_runs.nil? && @random_successes >= @target_runs
+      end
+
+      def refill_initial_batch?
+        return false unless @target_runs && @initial_failure.nil?
+
+        remaining = @target_runs - @random_successes
+        return false unless remaining.positive?
+        return false if check_deadline!(allow_first_case: true)
+
+        @next_values = next_initial_batch(remaining)
+        @next_values.peek
+        true
+      end
+
+      def handle_success(test_case, was_shrinking)
+        @random_successes += 1 unless was_shrinking
+        @run_execution.record_success(test_case)
+        was_shrinking ? stop_if_shrink_budget_exhausted? : false
+      end
+
+      def handle_failure(test_case, was_shrinking)
+        error = test_case.exception
+        is_cleanup_error = error.is_a?(Pbt::CleanupError)
+
+        if was_shrinking
+          return stop_shrinking!(:cleanup_error) if reject_shrink_cleanup_error?(error, is_cleanup_error)
+          return stop_if_shrink_budget_exhausted? if unrelated_shrink_failure?(error, is_cleanup_error)
+        end
+
+        @initial_failure ||= error
+        @run_execution.record_failure(test_case)
+        @shrink_steps += 1 if was_shrinking
+
+        return stop_after_cleanup_error!(was_shrinking) if is_cleanup_error
+        return stop_after_shrink_budget!(test_case) if shrink_limit_reached?
+
+        @shrink_level_offset = 0
+        @next_values = shrink_candidates_for(test_case)
+        true
+      end
+
+      def reject_shrink_cleanup_error?(error, is_cleanup_error)
+        return false unless is_cleanup_error
+
+        # Do not mask the real counterexample with a cleanup-only or unrelated failure introduced on a smaller candidate.
+        error.primary_error.nil? || !matching_failure?(error.primary_error)
+      end
+
+      def unrelated_shrink_failure?(error, is_cleanup_error)
+        !is_cleanup_error && !matching_failure?(error)
+      end
+
+      def matching_failure?(candidate_error)
+        !@property.respond_to?(:same_failure?) || @property.same_failure?(@initial_failure, candidate_error)
+      end
+
+      def stop_after_cleanup_error!(was_shrinking)
+        reason =
+          if @no_shrink
+            :no_shrink
+          elsif was_shrinking
+            :cleanup_error
           end
-        enum.peek
+        stop_shrinking!(reason)
+      end
+
+      def shrink_limit_reached?
+        if @max_shrink_attempts.nil?
+          @shrink_steps >= @max_shrink_steps
+        else
+          @shrink_attempts >= @max_shrink_attempts
+        end
+      end
+
+      def stop_after_shrink_budget!(test_case)
+        reason =
+          if @no_shrink
+            :no_shrink
+          elsif @max_shrink_attempts.nil? || @max_shrink_attempts.zero?
+            has_shrink_candidates_for?(test_case) ? :max_shrinks : nil
+          else
+            :max_shrinks
+          end
+        stop_shrinking!(reason)
+      end
+
+      def stop_shrinking!(reason = nil)
+        @run_execution.record_stop_reason(reason) if reason
+        @shrink_stopped = true
+        @next_values = [].each
+        true
+      end
+
+      def shrink_candidates_for(test_case)
+        if @property.respond_to?(:shrink_case)
+          @property.shrink_case(test_case)
+        elsif test_case.sample
+          test_case.sample.shrink
+        else
+          mark_bare_seen(test_case.val)
+          filter_seen_bare_candidates(@property.shrink(test_case.val))
+        end
+      end
+
+      def has_shrink_candidates_for?(test_case)
+        shrink_candidates_for(test_case).peek
         true
       rescue StopIteration
         false
@@ -342,10 +360,7 @@ module Pbt
       def stop_if_shrink_budget_exhausted?
         return false unless shrink_budget_exhausted?
 
-        @run_execution.record_stop_reason(:max_shrinks)
-        @shrink_stopped = true
-        @next_values = [].each
-        true
+        stop_shrinking!(:max_shrinks)
       end
 
       def mark_bare_seen(value)

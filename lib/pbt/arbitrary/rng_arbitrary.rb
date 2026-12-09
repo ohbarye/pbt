@@ -41,15 +41,6 @@ module Pbt
     # Supplies a deterministic, per-case `Random` instance for bridging external generators
     # (such as FactoryBot or Faker) without sacrificing seed reproducibility.
     class RngArbitrary < Arbitrary
-      STRUCT_MEMBERS_METHOD = ::Struct.instance_method(:members)
-      STRUCT_VALUES_METHOD = ::Struct.instance_method(:values)
-      STRUCT_AREF_METHOD = ::Struct.instance_method(:[])
-      STRUCT_ASET_METHOD = ::Struct.instance_method(:[]=)
-      DATA_TO_H_METHOD = ::Data.instance_method(:to_h)
-      DATA_WITH_METHOD = ::Data.instance_method(:with)
-      private_constant :STRUCT_MEMBERS_METHOD, :STRUCT_VALUES_METHOD, :STRUCT_AREF_METHOD, :STRUCT_ASET_METHOD,
-        :DATA_TO_H_METHOD, :DATA_WITH_METHOD
-
       @used = false
 
       # @api private
@@ -69,153 +60,25 @@ module Pbt
         return SeededRandom.new(obj.seed) if obj.is_a?(SeededRandom)
         return obj unless contains_seeded_random?(obj)
 
-        cache = {}.compare_by_identity
-        pending_data = {}.compare_by_identity
-        rewind_copy(obj, cache, pending_data)
+        ValueGraph.transform(
+          obj,
+          preserve_frozen: true,
+          copy_frozen_containers: true,
+          descend_data: true,
+          skip_container: ->(container) { !contains_seeded_random?(container) }
+        ) do |node, cache|
+          if node.is_a?(SeededRandom)
+            cache[node] = SeededRandom.new(node.seed)
+          else
+            ValueGraph::CONTINUE
+          end
+        end
       end
 
-      def self.contains_seeded_random?(obj, visited = nil)
-        case obj
-        when SeededRandom
-          true
-        when Array
-          return false if obj.empty?
-
-          visited ||= {}.compare_by_identity
-          return false if visited.key?(obj)
-
-          visited[obj] = true
-          obj.any? { |el| contains_seeded_random?(el, visited) }
-        when Hash
-          return false if obj.empty?
-
-          visited ||= {}.compare_by_identity
-          return false if visited.key?(obj)
-
-          visited[obj] = true
-          obj.any? { |k, v| contains_seeded_random?(k, visited) || contains_seeded_random?(v, visited) }
-        when Set
-          return false if obj.empty?
-
-          visited ||= {}.compare_by_identity
-          return false if visited.key?(obj)
-
-          visited[obj] = true
-          obj.any? { |el| contains_seeded_random?(el, visited) }
-        when Struct
-          visited ||= {}.compare_by_identity
-          return false if visited.key?(obj)
-
-          visited[obj] = true
-          STRUCT_VALUES_METHOD.bind_call(obj).any? { |v| contains_seeded_random?(v, visited) }
-        when Data
-          visited ||= {}.compare_by_identity
-          return false if visited.key?(obj)
-
-          visited[obj] = true
-          DATA_TO_H_METHOD.bind_call(obj).each_value.any? { |v| contains_seeded_random?(v, visited) }
-        else
-          false
-        end
+      def self.contains_seeded_random?(obj)
+        ValueGraph.any?(obj) { |node| node.is_a?(SeededRandom) }
       end
       private_class_method :contains_seeded_random?
-
-      def self.rewind_copy(obj, cache, pending_data)
-        return cache[obj] if cache.key?(obj)
-
-        case obj
-        when SeededRandom
-          cache[obj] = SeededRandom.new(obj.seed)
-        when Array
-          return obj unless contains_seeded_random?(obj)
-
-          copy = obj.dup
-          copy.clear
-          cache[obj] = copy
-          obj.each_with_index do |el, idx|
-            rewound = rewind_copy(el, cache, pending_data)
-            copy << rewound
-            if pending_data.key?(rewound)
-              pending_data[rewound] << ->(resolved) { copy[idx] = resolved }
-            end
-          end
-          copy.freeze if obj.frozen? && pending_data.empty?
-          copy
-        when Hash
-          return obj unless contains_seeded_random?(obj)
-
-          copy = obj.dup
-          copy.clear
-          cache[obj] = copy
-          obj.each do |k, v|
-            rk = rewind_copy(k, cache, pending_data)
-            rv = rewind_copy(v, cache, pending_data)
-            copy[rk] = rv
-            if pending_data.key?(rk) || pending_data.key?(rv)
-              pending_data[rk]&.push(->(resolved) {
-                val = copy.delete(rk)
-                copy[resolved] = val
-              })
-              pending_data[rv]&.push(->(resolved) { copy[rk] = resolved })
-            end
-          end
-          copy.freeze if obj.frozen? && pending_data.empty?
-          copy
-        when Set
-          return obj unless contains_seeded_random?(obj)
-
-          copy = obj.dup
-          copy.clear
-          cache[obj] = copy
-          obj.each do |el|
-            rewound = rewind_copy(el, cache, pending_data)
-            copy << rewound
-            if pending_data.key?(rewound)
-              pending_data[rewound] << ->(resolved) {
-                copy.delete(rewound)
-                copy << resolved
-              }
-            end
-          end
-          copy.freeze if obj.frozen? && pending_data.empty?
-          copy
-        when Struct
-          return obj unless contains_seeded_random?(obj)
-
-          copy = obj.dup
-          cache[obj] = copy
-          STRUCT_MEMBERS_METHOD.bind_call(obj).each do |m|
-            v = STRUCT_AREF_METHOD.bind_call(obj, m)
-            rv = rewind_copy(v, cache, pending_data)
-            STRUCT_ASET_METHOD.bind_call(copy, m, rv)
-            if pending_data.key?(rv)
-              pending_data[rv] << ->(resolved) { STRUCT_ASET_METHOD.bind_call(copy, m, resolved) }
-            end
-          end
-          copy.freeze if obj.frozen? && pending_data.empty?
-          copy
-        when Data
-          return obj unless contains_seeded_random?(obj)
-
-          sentinel = Object.new
-          cache[obj] = sentinel
-          callbacks = []
-          pending_data[sentinel] = callbacks
-          h = DATA_TO_H_METHOD.bind_call(obj)
-          new_h = {}
-          h.each do |k, v|
-            new_h[k] = rewind_copy(v, cache, pending_data)
-          end
-          resolved = new_h.empty? ? obj : DATA_WITH_METHOD.bind_call(obj, **new_h)
-          cache[obj] = resolved
-          pending_data.delete(sentinel)
-          callbacks.each { |cb| cb.call(resolved) }
-          resolved
-        else
-          obj
-        end
-      end
-      private_class_method :rewind_copy
 
       # @see Arbitrary#generate
       def generate(rng = Random.new)
